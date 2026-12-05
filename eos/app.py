@@ -1,0 +1,428 @@
+"""The controller: owns the Tk loop, feeds the scheduler once a second and
+carries out what it decides (toasts, break screen, chimes, tray, logging)."""
+from __future__ import annotations
+
+import logging
+import os
+import queue
+import random
+import time
+import tkinter as tk
+from datetime import datetime, timedelta
+from typing import List, Optional
+
+from . import autostart, winapi
+from .config import Config, Paths, load_state, save_state
+from .core import BREAK, DEFERRED, PAUSED, WARNING, Action, Context, Event, Scheduler, Timing, fmt_duration
+from .detect import Detector
+from .nudges import CursorNudge
+from .overlay import BreakOverlay
+from .posture import PostureArrow
+from .sound import Sounds
+from .stats import Stats
+from .toast import Toast
+from .ui_common import fmt_short, set_accent
+from .watchdog import Watchdog
+
+log = logging.getLogger(__name__)
+
+
+class App:
+    def __init__(self, cfg: Config, paths: Paths, *, test_mode: bool = False, relaunch_cmd=None):
+        self.cfg = cfg
+        self.paths = paths
+        self.test_mode = test_mode
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.root.title("Eos")
+        self.root.report_callback_exception = self._tk_error
+        self.q: "queue.Queue" = queue.Queue()
+
+        self.detector = Detector(cfg)
+        self.sounds = Sounds(paths.sounds, cfg)
+        self.stats = Stats(paths.csv, cfg.csv_logging)
+        self.state = load_state(paths.state)
+        now = time.time()
+        self.sched = Scheduler(Timing.from_config(cfg), now)
+        pu = self.state.get("pause_until")
+        if isinstance(pu, (int, float)) and pu > now:
+            self.sched.pause(pu, now)
+            log.info("still paused from last session")
+        self.prompt_i = random.randrange(max(1, len(cfg.prompts)))
+        self.ctx = Context()
+        self.ctx_at = 0.0
+        self.overlay: Optional[BreakOverlay] = None
+        self.toast: Optional[Toast] = None
+        self.countdown: Optional[CursorNudge] = None
+        self.sit: Optional[CursorNudge] = None
+        self.posture: Optional[PostureArrow] = None
+        self.settings = None
+        self._locked_but_active = 0
+        self._last_tray = 0.0
+        self._last_debug = 0.0
+        self._quitting = False
+        self.watchdog = Watchdog(relaunch_cmd)
+        from .tray import Tray
+        self.tray = Tray(self)
+
+    # ------------------------------------------------------------------ run
+    def run(self, break_now: bool = False) -> None:
+        if not self.test_mode:
+            autostart.sync(self.cfg.start_with_windows)
+        self.tray.start()
+        self.watchdog.start()
+        self.root.after(100, self._poll)
+        self.root.after(1000, self._tick)
+        if break_now:
+            self.root.after(1500, self.break_now)
+        log.info("running: work %s, break %s, idle reset %s%s", fmt_duration(self.cfg.work_minutes * 60),
+                 fmt_short(self.cfg.break_seconds), fmt_duration(self.cfg.idle_threshold_minutes * 60),
+                 " [TEST MODE]" if self.test_mode else "")
+        self.root.after(800, lambda: self._info_toast(
+            "Eos is running" + (" (test mode)" if self.test_mode else ""),
+            f"Next break in {fmt_duration(self.sched.seconds_until_due(time.time()))}. "
+            "Find me in the tray (^ next to the clock).", 6))
+        try:
+            self.root.mainloop()
+        finally:
+            self._cleanup()
+
+    def post(self, fn, *args) -> None:
+        """Thread-safe: run fn(*args) on the Tk thread (used by the tray)."""
+        self.q.put((fn, args))
+
+    def _poll(self) -> None:
+        try:
+            while True:
+                fn, args = self.q.get_nowait()
+                try:
+                    fn(*args)
+                except Exception:
+                    log.exception("command %s failed", getattr(fn, "__name__", fn))
+        except queue.Empty:
+            pass
+        if not self._quitting:
+            self.root.after(100, self._poll)
+
+    def _tk_error(self, exc, val, tb) -> None:
+        log.error("unhandled Tk callback error", exc_info=(exc, val, tb))
+        if self.overlay is not None:
+            log.error("closing break screen because of the error")
+            try:
+                self.overlay.finish("error", fade=False)
+            except Exception:
+                self.overlay.destroy_now()
+                self._break_done("error")
+
+    # ----------------------------------------------------------------- tick
+    def _tick(self) -> None:
+        try:
+            self._tick_inner()
+        except Exception:
+            log.exception("tick failed")
+        finally:
+            if not self._quitting:
+                self.root.after(1000, self._tick)
+
+    def _tick_inner(self) -> None:
+        now = time.time()
+        self.watchdog.beat(now)
+        idle = winapi.idle_seconds()
+        phase = self.sched.phase
+
+        if phase not in (BREAK, PAUSED):
+            near = (phase in (WARNING, DEFERRED)
+                    or self.sched.seconds_until_due(now) < self.sched.t.warn_s + 60)
+            if now - self.ctx_at >= (2 if near else 5):
+                self.ctx = self.detector.detect()
+                self.ctx_at = now
+
+        locked = winapi.is_session_locked() or self.ctx.details.get("quns") == 1
+        # Guard against a false "locked" reading: you can't be typing on a locked PC for 5 s.
+        if locked and idle < 2:
+            self._locked_but_active += 1
+            if self._locked_but_active >= 5:
+                if self._locked_but_active == 5:
+                    log.warning("lock check says locked but input is active; ignoring it")
+                locked = False
+        elif not locked:
+            self._locked_but_active = 0
+
+        acts, evs = self.sched.tick(now, idle, locked, self.ctx)
+        self._handle(evs, acts)
+
+        if now - self._last_debug >= 10:
+            self._last_debug = now
+            log.debug("idle=%.0fs locked=%s ctx=[%s] phase=%s due_in=%.0fs sit=%.0fs",
+                      idle, locked, self.ctx.describe(), self.sched.phase,
+                      self.sched.seconds_until_due(now), self.sched.sit_seconds(now))
+        if now - self._last_tray >= 10:
+            self._last_tray = now
+            self.tray.refresh()
+
+    def _handle(self, evs: List[Event], acts: List[Action]) -> None:
+        for e in evs:
+            log.info("event: %s (duration %.0fs, sat %s) %s", e.kind, e.duration_s,
+                     fmt_duration(e.sat_for_s), e.detail)
+            self.stats.record(e)
+        for a in acts:
+            if a.kind == "warn":
+                self._show_warning(a.seconds)
+            elif a.kind == "cancel_warn":
+                self._close_toast("warn")
+            elif a.kind == "break":
+                self._start_break()
+            elif a.kind == "nudge":
+                self._soft_nudge(a.ctx or self.ctx)
+            elif a.kind == "sit_nudge":
+                self._sit_nudge(a.seconds)
+            elif a.kind == "posture":
+                self.play_posture(scheduled=True)
+            elif a.kind == "state":
+                self.tray.refresh()
+
+    # --------------------------------------------------------- notifications
+    def _show_toast(self, **kw) -> None:
+        self._close_toast()
+        try:
+            self.toast = Toast(self.root, sensitivity=self.cfg.shake_sensitivity, **kw)
+        except Exception:
+            log.exception("could not show toast")
+            self.toast = None
+
+    def _close_toast(self, kind: Optional[str] = None) -> None:
+        if self.toast is not None and (kind is None or self.toast.kind == kind):
+            self.toast.close()
+            self.toast = None
+        if kind in (None, "warn"):
+            self._close_countdown()
+
+    def _close_countdown(self, fade: bool = True) -> None:
+        if self.countdown is not None:
+            self.countdown.close(fade=fade)
+            self.countdown = None
+
+    def _floating_busy(self) -> bool:
+        """Something already on screen that a new nudge would pile onto."""
+        alive = lambda o: o is not None and not o.closed  # noqa: E731
+        return (self.overlay is not None or alive(self.countdown) or alive(self.sit)
+                or alive(self.posture) or (alive(self.toast) and self.toast.kind == "warn"))
+
+    def _info_toast(self, title: str, body: str, seconds: float = 5) -> None:
+        if self.overlay is None:
+            self._show_toast(title=title, body=body, seconds=seconds, kind="info")
+
+    def _show_warning(self, seconds: float) -> None:
+        self.sounds.play("warn")
+        log.info("pre-break heads-up (%.0f s, %s)", seconds, self.cfg.warning_style)
+        if self.sit is not None:
+            self.sit.close(fade=False)
+        if self.cfg.warning_style == "cursor":
+            self._close_toast()
+            self.countdown = CursorNudge(self.root, kind="countdown", seconds=seconds,
+                                         sensitivity=self.cfg.shake_sensitivity)
+            if not self.countdown.closed:
+                return
+            log.warning("cursor countdown unavailable; using the corner toast")
+        self._show_toast(title="", countdown_title="Break in {s} s", kind="warn", seconds=seconds,
+                         body="Finish what you're doing, then stand up.")
+
+    def _sit_nudge(self, sat_s: float) -> None:
+        if self._floating_busy():
+            log.info("sitting nudge postponed (something else is on screen)")
+            self.sched.retry_ambient("sit_nudge", time.time())
+            return
+        self.sit = CursorNudge(self.root, kind="sit", sit_minutes=max(1, int(sat_s // 60)),
+                               duration=self.cfg.sit_nudge_seconds, sensitivity=self.cfg.shake_sensitivity)
+
+    def play_posture(self, scheduled: bool = False) -> None:
+        if self._floating_busy():
+            log.info("posture reminder postponed (something else is on screen)")
+            if scheduled:
+                self.sched.retry_ambient("posture", time.time())
+            return
+        self.posture = PostureArrow(self.root)
+
+    def demo_nudge(self) -> None:
+        """From settings: show a 12-second countdown nudge that isn't tied to the timer."""
+        if self.countdown is None or self.countdown.closed:
+            self.countdown = CursorNudge(self.root, kind="countdown", seconds=12,
+                                         sensitivity=self.cfg.shake_sensitivity)
+
+    def _soft_nudge(self, ctx: Context) -> None:
+        log.info("soft nudge (%s)", ctx.describe())
+        self.sounds.play("nudge")
+        if ctx.exclusive_fullscreen:
+            log.info("soft nudge: chime only (exclusive full screen)")
+            return
+        why = "you're gaming" if ctx.kind == "game" else "you're in a call" if ctx.kind == "call" else ctx.reason
+        self._show_toast(title="Time to stand up", kind="nudge", seconds=self.cfg.soft_nudge_seconds,
+                         body=f"When you can, get up and move for {fmt_short(self.cfg.break_seconds)}. "
+                              f"(Soft reminder because {why}.)")
+
+    # ---------------------------------------------------------------- breaks
+    def _next_prompt(self) -> str:
+        prompts = self.cfg.prompts or ["Stand up and walk"]
+        self.prompt_i = (self.prompt_i + 1) % len(prompts)
+        return prompts[self.prompt_i]
+
+    def _start_break(self) -> None:
+        self._close_toast()
+        self._close_countdown(fade=False)
+        for o in (self.sit, self.posture):
+            if o is not None:
+                o.close() if isinstance(o, PostureArrow) else o.close(fade=False)
+        if self.overlay is not None:
+            return
+        try:
+            self.overlay = BreakOverlay(
+                self.root, break_s=self.cfg.break_seconds, prompt=self._next_prompt(),
+                snoozes_left=self.sched.snoozes_left, snooze_s=self.cfg.snooze_minutes * 60,
+                next_work_s=self.cfg.work_minutes * 60, on_done=self._break_done,
+                on_chime=lambda: self.sounds.play("end"), call_check=self._call_check)
+            self.watchdog.overlay_open(time.time() + self.cfg.break_seconds + 60 + 25)
+        except Exception:
+            log.exception("could not show the break screen; falling back to a reminder toast")
+            self.overlay = None
+            self._handle(self.sched.on_break_end("error", time.time()), [])
+            self._soft_nudge(Context("normal", "the break screen failed to open"))
+        self.tray.refresh()
+
+    def _call_check(self) -> Optional[str]:
+        ctx = self.detector.detect(during_break=True)
+        return ctx.reason if ctx.kind == "call" else None
+
+    def _break_done(self, result: str) -> None:
+        self.overlay = None
+        self.watchdog.overlay_closed()
+        self._handle(self.sched.on_break_end(result, time.time()), [])
+        self.tray.refresh()
+
+    # ----------------------------------------------------------- tray actions
+    def break_now(self) -> None:
+        if self.overlay is None:
+            self._handle([], self.sched.force_break(time.time()))
+
+    def pause_for(self, minutes: float) -> None:
+        self._pause(time.time() + minutes * 60)
+
+    def pause_until_tomorrow(self) -> None:
+        now = datetime.now()
+        target = now.replace(hour=4, minute=0, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        self._pause(target.timestamp())
+
+    def _pause(self, until: float) -> None:
+        self._handle([], self.sched.pause(until, time.time()))
+        self.state["pause_until"] = until
+        save_state(self.paths.state, self.state)
+        log.info("paused until %s", time.strftime("%a %H:%M", time.localtime(until)))
+        self._info_toast("Paused", self.sched.status(time.time()) + ". Resume from the tray any time.", 4)
+
+    def resume(self) -> None:
+        self._handle([], self.sched.resume(time.time()))
+        self.state.pop("pause_until", None)
+        save_state(self.paths.state, self.state)
+        log.info("resumed")
+        self._info_toast("Resumed", self.sched.status(time.time()) + ".", 4)
+
+    def set_game_mode(self, mode: str) -> None:
+        cfg = Config.from_dict({**self.cfg.to_dict(), "game_mode": mode})
+        self.apply_config(cfg)
+
+    def open_settings(self) -> None:
+        if self.settings is not None:
+            try:
+                self.settings.win.lift()
+                self.settings.win.focus_force()
+                return
+            except Exception:
+                self.settings = None
+        try:
+            from .settings_ui import SettingsWindow
+            self.settings = SettingsWindow(self.root, self)
+        except Exception:
+            log.exception("could not open settings")
+            winapi.message_box("Could not open settings. Details are in eos.log.\n\n"
+                               f"Settings file: {self.paths.settings}")
+
+    def settings_closed(self) -> None:
+        self.settings = None
+
+    def open_data_folder(self) -> None:
+        try:
+            os.startfile(str(self.paths.root))  # type: ignore[attr-defined]
+        except AttributeError:
+            log.info("data folder: %s", self.paths.root)
+        except OSError:
+            log.exception("could not open data folder")
+
+    def apply_config(self, new: Config) -> None:
+        old = self.cfg
+        self.cfg = new
+        new.save(self.paths.settings)
+        self.detector.update(new)
+        self.sounds.update(new)
+        set_accent(new.accent_color)
+        self.stats.enabled = new.csv_logging
+        self.sched.update_timing(Timing.from_config(new), time.time())
+        if new.debug_logging != old.debug_logging:
+            logging.getLogger().setLevel(logging.DEBUG if new.debug_logging else logging.INFO)
+        if self.test_mode:
+            if new.start_with_windows != old.start_with_windows:
+                log.info("test mode: not touching start-with-Windows")
+        else:
+            autostart.sync(new.start_with_windows)
+        changed = [k for k, v in new.to_dict().items() if old.to_dict().get(k) != v]
+        log.info("settings saved; changed: %s", ", ".join(changed) or "nothing")
+        self.ctx_at = 0.0
+        self.tray.refresh()
+
+    def quit(self) -> None:
+        log.info("quit requested")
+        self._quitting = True
+        if self.overlay is not None:
+            self.overlay.destroy_now()
+            self.overlay = None
+        for o in (self.countdown, self.sit, self.toast):
+            if o is not None:
+                o.close() if isinstance(o, Toast) else o.close(fade=False)
+        if self.posture is not None:
+            self.posture.close()
+        self.root.quit()
+
+    def _cleanup(self) -> None:
+        self.watchdog.overlay_closed()
+        self.tray.stop()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    # -------------------------------------------------------- tray read-outs
+    def status_line(self) -> str:
+        return self.sched.status(time.time())
+
+    def summary_lines(self):
+        return self.stats.summary(self.sched.sit_seconds(time.time()))
+
+    def is_paused(self) -> bool:
+        return self.sched.phase == PAUSED
+
+    def icon_state(self) -> str:
+        return {PAUSED: "paused", DEFERRED: "deferred", BREAK: "break"}.get(self.sched.phase, "normal")
+
+    def context_report(self) -> str:
+        ctx = self.detector.detect()
+        d = ctx.details
+        lines = [
+            f"Result: {ctx.describe()}",
+            f"Foreground: {d.get('fg_process') or '-'}"
+            f"{' (this app)' if d.get('fg_own') else ''}  full screen: {d.get('fg_fullscreen')}",
+            f"Mic/camera in use: {d.get('mic_cam') or 'no'}",
+            f"Screen kept awake by an app: {d.get('display_required')}   "
+            f"notification state: {d.get('quns')}",
+            f"Idle: {winapi.idle_seconds():.0f} s   status: {self.status_line()}",
+        ]
+        return "\n".join(lines)

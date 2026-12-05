@@ -1,2 +1,182 @@
-# Eos-Break-Reminder
-A simple Python break and posture reminder
+# Eos
+
+A break reminder for Windows that gets you out of the chair on a schedule you set (35 minutes by default).
+
+* A calm, blurred **full-screen break** on every monitor, with rotating prompts you can edit.
+* **Never in the way:** it won't cover a game, a call or a screen share. You get a small corner nudge instead,
+  and the real break follows when the game or call ends.
+* **Cursor nudges:** a countdown that follows your pointer before each break, and a "20 min since you stood"
+  note after long stretches of sitting. Shake the mouse to send one away with a little poof.
+* **Posture reminder:** every 15 minutes a glowing orb rises on screen as a cue to sit tall.
+* **Smart about real breaks:** if you leave your desk, lock the PC or it goes to sleep, that counts and the timer restarts.
+* **Can't trap you:** hold Esc for 3 seconds to close any break, and a break always closes itself.
+
+Everything is optional and adjustable in a settings window. Settings apply immediately, no restart.
+
+> **Status: beta (v0.2).** Eos has been built and used on one Windows PC. The scheduling logic is unit-tested,
+> but many Windows-specific parts (multi-monitor with mixed DPI, exclusive full-screen games, call detection
+> for less common apps, the PyInstaller build) have had little testing elsewhere. Bug reports are welcome:
+> please attach `eos.log` (see [Files](#8-files)).
+
+*Eos is the Greek goddess of the dawn, the one who makes the sun rise.*
+
+---
+
+## 1. Check your Python version
+
+Open **Terminal** (or Command Prompt) and run:
+
+```
+py --version
+```
+
+(or `python --version`). You need **3.10 or newer**. If `py` isn't found, install Python from
+python.org and tick "Add python.exe to PATH".
+
+## 2. Install the packages (no admin needed)
+
+In the terminal, go to the folder containing `run_eos.pyw` and run:
+
+```
+cd path\to\eos
+py -m pip install -r requirements.txt
+```
+
+If pip complains about permissions, add `--user`.
+
+## 3. Try it (about 3 minutes)
+
+All commands are run **from the Eos folder**.
+
+**a) Detection check, no reminders:**
+
+```
+py -m eos --diag
+```
+
+Prints one line every 2 s: idle time, lock state, foreground app, full-screen flag, microphone/camera users
+and the verdict (`normal`, `game: ...`, `call: ...`). Leave the mouse alone, start a game, join a call, press
+Win+L, play a video, and watch what it reports. Ctrl+C stops it.
+
+**b) Fast full cycle:**
+
+```
+py -m eos --test --debug
+```
+
+Test mode uses its own settings (`%APPDATA%\Eos\test\`): 1 min work, 10 s heads-up, 10 s break, a sitting
+nudge after 15 s and the posture arrow every 24 s. Add `--break-now` to get a break straight away.
+
+To try the nudges on demand: Settings → Cursor nudges → **Try a nudge** (then shake the mouse), and
+Settings → Posture → **Play it now**.
+
+## 4. Use it normally
+
+Double-click **`run_eos.pyw`** (no console window), or run `pyw run_eos.pyw`.
+The icon appears in the tray (click the `^` next to the clock and drag it out to keep it visible).
+
+* **Tray menu:** status, today's summary, Break now, Pause (30 min / 1 h / until 04:00 tomorrow), Resume,
+  Gaming mode (Soft nudge / Off), Settings, Open data folder, Quit.
+* **Left-click** the icon to open Settings. **Save** applies changes immediately.
+
+## 5. Start with Windows
+
+Settings → General → **Start Eos when I sign in to Windows** → Save.
+This writes a per-user `Run` registry entry that runs `pythonw.exe run_eos.pyw` (no admin, no console).
+If you move the folder, start Eos once by hand and it updates the path. If it still doesn't start, check
+**Task Manager → Startup apps**: Windows ignores entries that are disabled there.
+
+## 6. Safety: it can't trap you
+
+* **Hold Esc for 3 seconds** closes any break screen (logged as skipped).
+* The break screen **closes itself** at break length + 60 s, no matter what.
+* If anything goes wrong while drawing it, it's destroyed and you get a toast instead.
+* A **watchdog thread** restarts Eos if the UI ever freezes (at most 3 times in a row). Windows removes a
+  dead process's windows instantly, so no overlay can survive a crash.
+* If a **call starts during a break** (the mic or camera switches on), the break steps aside.
+* Cursor nudges, the posture arrow and toasts are click-through and never take focus, so they're safe while you type.
+
+## 7. How it decides
+
+| Situation | What happens |
+|---|---|
+| Normal use, 35 min of sitting | 30 s countdown next to the cursor + chime, then the break screen |
+| Gaming (full-screen/borderless window, or listed .exe) | corner nudge + chime only, repeated every 10 min; break screen once you've been out of the game for 10 s |
+| True exclusive full screen | chime only (a window could minimise the game) |
+| Call (mic/camera in use, call window title, listed process) | corner nudge (or silent, if "Pause" is chosen) |
+| Away from mouse and keyboard ≥ 3 min, PC locked, or asleep | counts as a natural break; full timer restarts when you're back |
+| Break due and you're away ≥ break length | counts as the break |
+| Back from a 1-2 min absence just before a break | break moves to 2 min after you're back |
+| Video playing without input | **not** counted as a break (the app keeps the screen awake) |
+| In a call without typing | **not** counted as a break |
+| 20 min of sitting (then every 10) | "20 min since you stood" next to the cursor for 12 s |
+| Every 15 min of normal use | posture arrow rises in the middle of the screen you're on |
+
+Prompts: edit them in Settings → Break screen. Use `Title | smaller line`.
+
+## 8. Files
+
+Everything lives in `%APPDATA%\Eos\` (Settings → General → Open data folder):
+
+* `settings.json`: all settings. Hand-editable; bad values fall back to defaults and are logged.
+  A few advanced values are only here: `short_away_seconds`, `return_grace_seconds`, `away_window_seconds`,
+  `sit_nudge_seconds` (how long a sitting nudge stays) and `accent_color` (default `#f2b880`).
+* `eos.log`: what happened and why (rotates at 1 MB). Turn on **Detailed debug log** for a status line every 10 s.
+* `breaks.csv`: optional (Settings → General). Columns: `timestamp, event, duration_s, sat_for_s, detail`.
+  Events: `break_taken`, `break_skipped`, `break_snoozed`, `idle_reset` (natural break), `soft_nudge`,
+  `break_interrupted`.
+* `state.json`: remembers a pause across restarts.
+
+Apart from the optional start-with-Windows entry, Eos keeps nothing outside this folder, and it never uses the network.
+
+## 9. Package as an .exe (optional)
+
+```
+py -m pip install pyinstaller
+py -m PyInstaller --noconfirm --windowed --name Eos --collect-all customtkinter --hidden-import pystray._win32 --add-data "eos/assets;eos/assets" run_eos.pyw
+```
+
+The result is `dist\Eos\Eos.exe` plus its folder. Move the whole `dist\Eos` folder somewhere permanent
+(e.g. `%LOCALAPPDATA%\Programs\Eos`), run the exe, then switch on "Start with Windows" in its settings.
+Add `--onefile` for a single exe; it starts a few seconds slower because it unpacks itself each time.
+
+Unsigned executables built with PyInstaller are sometimes flagged by Windows SmartScreen or antivirus
+tools. If you share a build, say so; building it yourself from source avoids the problem.
+
+## 10. For developers
+
+```
+py -m unittest discover -s tests -v     # scheduler tests with simulated time (no Windows needed)
+```
+
+```
+run_eos.pyw            launcher (no console)
+eos/
+  __main__.py          CLI flags, logging, single instance, startup
+  app.py               controller: ticks once a second, runs toasts / break screen / tray
+  core.py              the decision logic as a pure state machine (unit-tested)
+  detect.py            game / call detection
+  winapi.py            all Win32 calls (ctypes), each fails safe
+  overlay.py           full-screen break screen
+  nudges.py            cursor nudges, shake detection, poof
+  posture.py           posture arrow animation
+  layered.py           see-through, click-through windows (Win32 UpdateLayeredWindow)
+  toast.py             corner notification
+  tray.py              tray icon and menu
+  settings_ui.py       settings window (customtkinter)
+  config.py            settings defaults, validation, JSON
+  stats.py             daily summary + CSV
+  sound.py             synthesised chimes
+  autostart.py         registry Run key
+  migrate.py           one-time import of settings from the app's earlier name
+  watchdog.py          restarts the app if the UI thread hangs
+  ui_common.py         theme: colours, Inter font, drawing helpers
+  assets/fonts/        Inter (SIL Open Font License, see Inter-OFL-LICENSE.txt)
+tests/test_core.py
+```
+
+## License
+
+Released under the [MIT License](LICENSE).
+The bundled Inter font is © The Inter Project Authors and is licensed under the SIL Open Font License 1.1
+(`eos/assets/fonts/Inter-OFL-LICENSE.txt`).

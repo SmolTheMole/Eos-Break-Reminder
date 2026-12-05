@@ -1,0 +1,315 @@
+"""Scheduler tests with simulated time. Run:  python -m unittest discover -s tests -v"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from eos.config import Config  # noqa: E402
+from eos.core import (BREAK, DEFERRED, PAUSED, WARNING, WORKING, Context, Scheduler,  # noqa: E402
+                          Timing)
+
+NORMAL = Context()
+GAME = Context("game", "full screen game.exe")
+CALL = Context("call", "microphone in use by Teams")
+T0 = 1_000_000.0
+
+
+class Sim:
+    def __init__(self, **timing):
+        self.s = Scheduler(Timing(**timing), T0)
+        self.t = T0
+        self.log = []  # (time, action kinds, event kinds)
+
+    def run(self, seconds, idle=lambda t: 0.0, ctx=lambda t: NORMAL, locked=lambda t: False, step=1.0):
+        end = self.t + seconds
+        while self.t < end - 1e-9:
+            self.t += step
+            acts, evs = self.s.tick(self.t, idle(self.t), locked(self.t), ctx(self.t))
+            if acts or evs:
+                self.log.append((self.t - T0, [a.kind for a in acts], [e.kind for e in evs]))
+        return self
+
+    def first(self, kind):
+        for t, acts, evs in self.log:
+            if kind in acts or kind in evs:
+                return t
+        return None
+
+    def count(self, kind):
+        return sum(acts.count(kind) + evs.count(kind) for _, acts, evs in self.log)
+
+
+class TestBasics(unittest.TestCase):
+    def test_warning_then_break_on_time(self):
+        sim = Sim().run(35 * 60 + 5)
+        self.assertEqual(sim.first("warn"), 35 * 60 - 30)
+        self.assertEqual(sim.first("break"), 35 * 60)
+        self.assertEqual(sim.s.phase, BREAK)
+
+    def test_no_warning_when_disabled(self):
+        sim = Sim(warn_s=0).run(35 * 60 + 1)
+        self.assertIsNone(sim.first("warn"))
+        self.assertEqual(sim.first("break"), 35 * 60)
+
+    def test_completed_break_restarts_timer(self):
+        sim = Sim().run(35 * 60)
+        evs = sim.s.on_break_end("completed", sim.t + 90)
+        self.assertEqual(evs[0].kind, "break_taken")
+        self.assertAlmostEqual(evs[0].sat_for_s, 35 * 60)
+        sim.t += 90
+        self.assertEqual(sim.s.phase, WORKING)
+        self.assertAlmostEqual(sim.s.seconds_until_due(sim.t), 35 * 60)
+
+    def test_skip_logged_and_restarts(self):
+        sim = Sim().run(35 * 60)
+        evs = sim.s.on_break_end("skipped", sim.t + 4)
+        self.assertEqual(evs[0].kind, "break_skipped")
+        self.assertEqual(sim.s.phase, WORKING)
+
+
+class TestSnooze(unittest.TestCase):
+    def test_snooze_limits(self):
+        sim = Sim().run(35 * 60)
+        self.assertEqual(sim.s.snoozes_left, 2)
+        sim.s.on_break_end("snoozed", sim.t)
+        self.assertEqual(sim.s.snoozes_left, 1)
+        sim.log.clear()
+        sim.run(5 * 60)
+        self.assertEqual(sim.first("warn"), 35 * 60 + 5 * 60 - 30)
+        self.assertEqual(sim.first("break"), 35 * 60 + 5 * 60)
+        sim.s.on_break_end("snoozed", sim.t)
+        self.assertEqual(sim.s.snoozes_left, 0)
+        sim.run(5 * 60)
+        sim.s.on_break_end("completed", sim.t)
+        self.assertEqual(sim.s.snoozes_left, 2)  # reset after a real break
+
+
+class TestIdle(unittest.TestCase):
+    def test_idle_threshold_resets_and_no_nag_on_return(self):
+        # away from minute 20 to minute 25 (5 min > 3 min threshold)
+        idle = lambda t: (t - T0 - 1200) if 1200 <= t - T0 < 1500 else 0.0
+        sim = Sim().run(1500 + 60, idle=idle)
+        self.assertEqual(sim.count("idle_reset"), 1)
+        # next break is a full 35 min after coming back
+        self.assertAlmostEqual(sim.s.seconds_until_due(sim.t), 35 * 60 - 60, delta=2)
+
+    def test_short_idle_does_not_reset(self):
+        idle = lambda t: (t - T0 - 600) if 600 <= t - T0 < 700 else 0.0  # 100 s
+        sim = Sim().run(800, idle=idle)
+        self.assertEqual(sim.count("idle_reset"), 0)
+
+    def test_away_near_due_counts_as_break(self):
+        # leave 1 min before the break is due, stay away 2 min (break is 90 s)
+        start = 34 * 60
+        idle = lambda t: (t - T0 - start) if start <= t - T0 < start + 120 else 0.0
+        sim = Sim().run(start + 130, idle=idle)
+        self.assertIsNone(sim.first("break"))
+        self.assertEqual(sim.count("idle_reset"), 1)
+
+    def test_break_waits_while_you_are_away(self):
+        start = 35 * 60 - 25
+        idle = lambda t: (t - T0 - start) if start <= t - T0 < start + 40 else 0.0  # 40 s: too short to count
+        sim = Sim().run(start + 39, idle=idle)
+        self.assertIsNone(sim.first("break"))
+        sim.run(3, idle=idle)  # you come back
+        self.assertIsNotNone(sim.first("break"))
+
+    def test_return_from_short_absence_postpones(self):
+        start = 34 * 60 + 20  # away 70 s, back 10 s before due
+        idle = lambda t: (t - T0 - start) if start <= t - T0 < start + 70 else 0.0
+        sim = Sim(away_window_s=0).run(start + 72, idle=idle)
+        self.assertGreaterEqual(sim.s.seconds_until_due(sim.t), 115)
+        self.assertIsNotNone(sim.first("cancel_warn"))  # the warning shown before you left is withdrawn
+        self.assertIsNone(sim.first("break"))
+
+    def test_display_required_blocks_idle_credit(self):
+        idle = lambda t: (t - T0 - 600) if t - T0 >= 600 else 0.0  # watching a video, no input
+        video = Context(display_required=True)
+        sim = Sim().run(35 * 60, idle=idle, ctx=lambda t: video)
+        self.assertEqual(sim.count("idle_reset"), 0)
+
+    def test_call_blocks_idle_credit(self):
+        idle = lambda t: (t - T0 - 600) if t - T0 >= 600 else 0.0
+        sim = Sim().run(20 * 60, idle=idle, ctx=lambda t: CALL)
+        self.assertEqual(sim.count("idle_reset"), 0)
+
+    def test_lock_counts_as_idle(self):
+        locked = lambda t: 600 <= t - T0 < 900
+        sim = Sim().run(1000, locked=locked)
+        self.assertEqual(sim.count("idle_reset"), 1)
+
+    def test_sleep_gap_resets(self):
+        sim = Sim().run(600)
+        sim.run(1, step=1)
+        sim.t += 3600  # PC asleep for an hour
+        acts, evs = sim.s.tick(sim.t, 2.0, False, NORMAL)
+        self.assertEqual([e.kind for e in evs], ["idle_reset"])
+        self.assertIn("sleep", evs[0].detail)
+
+
+class TestGamesAndCalls(unittest.TestCase):
+    def test_game_gets_soft_nudges_never_break(self):
+        sim = Sim(nudge_repeat_s=600).run(60 * 60, ctx=lambda t: GAME)
+        self.assertIsNone(sim.first("break"))
+        self.assertIsNone(sim.first("warn"))
+        self.assertEqual(sim.first("nudge"), 35 * 60)
+        self.assertEqual(sim.count("nudge"), 3)  # 35, 45, 55 min
+        self.assertEqual(sim.s.phase, DEFERRED)
+
+    def test_game_mode_off_is_silent(self):
+        sim = Sim(game_mode="off").run(60 * 60, ctx=lambda t: GAME)
+        self.assertEqual(sim.count("nudge"), 0)
+        self.assertEqual(sim.s.phase, DEFERRED)
+
+    def test_break_follows_when_game_ends(self):
+        ctx = lambda t: GAME if t - T0 < 40 * 60 else NORMAL
+        sim = Sim().run(42 * 60, ctx=ctx)
+        warn_at = sim.first("warn")
+        self.assertIsNotNone(warn_at)
+        self.assertGreaterEqual(warn_at, 40 * 60 + 10)  # waits 10 s of normal use first
+        self.assertEqual(sim.first("break"), warn_at + 30)
+
+    def test_call_during_warning_cancels_it(self):
+        ctx = lambda t: CALL if t - T0 >= 35 * 60 - 10 else NORMAL
+        sim = Sim().run(35 * 60 + 5, ctx=ctx)
+        self.assertIsNotNone(sim.first("warn"))
+        self.assertIsNotNone(sim.first("cancel_warn"))
+        self.assertIsNone(sim.first("break"))
+        self.assertEqual(sim.first("nudge"), 35 * 60)
+
+    def test_call_pause_mode(self):
+        sim = Sim(call_mode="pause").run(40 * 60, ctx=lambda t: CALL)
+        self.assertEqual(sim.count("nudge"), 0)
+        self.assertEqual(sim.s.phase, DEFERRED)
+
+    def test_short_interrupted_break_is_deferred(self):
+        sim = Sim().run(35 * 60)
+        sim.s.on_break_end("interrupted", sim.t + 20)
+        self.assertEqual(sim.s.phase, DEFERRED)
+
+    def test_game_idle_needs_full_threshold(self):
+        # gamepad play: no keyboard/mouse input for 2 min while break is pending
+        idle = lambda t: (t - T0 - 35 * 60) if t - T0 >= 35 * 60 else 0.0
+        sim = Sim().run(35 * 60 + 120, ctx=lambda t: GAME, idle=idle)
+        self.assertEqual(sim.count("idle_reset"), 0)
+
+
+class TestAmbientNudges(unittest.TestCase):
+    def times(self, sim, kind):
+        return [t for t, acts, _ in sim.log if kind in acts]
+
+    def test_sit_nudge_after_20_then_every_10(self):
+        sim = Sim(work_s=60 * 60).run(45 * 60)
+        self.assertEqual(self.times(sim, "sit_nudge"), [20 * 60, 30 * 60, 40 * 60])
+
+    def test_posture_every_15_and_never_with_sit_nudge(self):
+        sim = Sim(work_s=60 * 60).run(46 * 60)
+        # 30:00 collides with a sitting nudge, so the arrow waits 20 s
+        self.assertEqual(self.times(sim, "posture"), [15 * 60, 30 * 60 + 20, 45 * 60 + 20])
+
+    def test_quiet_near_the_break(self):
+        sim = Sim(work_s=20 * 60 + 30).run(20 * 60 + 30)  # break due 30 s after the 20-min mark
+        self.assertEqual(self.times(sim, "sit_nudge"), [])
+
+    def test_not_while_gaming_or_away(self):
+        sim = Sim(work_s=60 * 60).run(25 * 60, ctx=lambda t: GAME)
+        self.assertEqual(self.times(sim, "sit_nudge") + self.times(sim, "posture"), [])
+        idle = lambda t: (t - T0 - 1170) if t - T0 >= 1170 else 0.0
+        sim = Sim(work_s=60 * 60, idle_threshold_s=999).run(21 * 60, idle=idle)
+        self.assertEqual(self.times(sim, "sit_nudge"), [])
+
+    def test_reset_by_a_break(self):
+        sim = Sim().run(35 * 60)
+        self.assertEqual(self.times(sim, "sit_nudge"), [20 * 60, 30 * 60])
+        sim.s.on_break_end("completed", sim.t)
+        sim.log.clear()
+        start = sim.t - T0
+        sim.run(21 * 60)
+        self.assertEqual(self.times(sim, "sit_nudge"), [start + 20 * 60])
+        self.assertEqual(self.times(sim, "posture"), [start + 15 * 60])
+
+    def test_retry_when_screen_busy(self):
+        sim = Sim(work_s=60 * 60).run(15 * 60)
+        self.assertEqual(self.times(sim, "posture"), [15 * 60])
+        sim.s.retry_ambient("posture", sim.t)  # the UI was busy
+        sim.run(20)
+        self.assertEqual(self.times(sim, "posture"), [15 * 60, 15 * 60 + 15])
+
+    def test_disabled(self):
+        sim = Sim(work_s=60 * 60, sit_nudge_s=0, posture_s=0).run(50 * 60)
+        self.assertEqual(self.times(sim, "sit_nudge") + self.times(sim, "posture"), [])
+
+
+class TestPause(unittest.TestCase):
+    def test_pause_and_auto_resume(self):
+        sim = Sim().run(10 * 60)
+        sim.s.pause(sim.t + 30 * 60, sim.t)
+        sim.run(31 * 60)
+        self.assertIsNone(sim.first("break"))
+        self.assertEqual(sim.s.phase, WORKING)
+        self.assertAlmostEqual(sim.s.seconds_until_due(sim.t), 35 * 60 - 60, delta=2)
+
+    def test_pause_cancels_warning(self):
+        sim = Sim().run(35 * 60 - 20)
+        self.assertEqual(sim.s.phase, WARNING)
+        acts = sim.s.pause(sim.t + 600, sim.t)
+        self.assertIn("cancel_warn", [a.kind for a in acts])
+        self.assertEqual(sim.s.phase, PAUSED)
+
+    def test_break_now_clears_pause(self):
+        sim = Sim().run(60)
+        sim.s.pause(sim.t + 3600, sim.t)
+        acts = sim.s.force_break(sim.t)
+        self.assertIn("break", [a.kind for a in acts])
+        self.assertIsNone(sim.s.pause_until)
+
+
+class TestConfig(unittest.TestCase):
+    def test_bad_values_fall_back(self):
+        cfg = Config.from_dict({"work_minutes": "abc", "break_seconds": 99999, "game_mode": "nope",
+                                "prompts": "a\nb\n\n", "chime_enabled": "false", "unknown": 1})
+        self.assertEqual(cfg.work_minutes, 35.0)
+        self.assertEqual(cfg.break_seconds, 1800)
+        self.assertEqual(cfg.game_mode, "soft")
+        self.assertEqual(cfg.prompts, ["a", "b"])
+        self.assertFalse(cfg.chime_enabled)
+
+    def test_timing_from_config(self):
+        t = Timing.from_config(Config(warning_enabled=False))
+        self.assertEqual(t.warn_s, 0)
+        self.assertEqual(t.work_s, 35 * 60)
+
+
+
+
+class TestMigration(unittest.TestCase):
+    def test_copies_old_settings_once(self):
+        import tempfile
+        from pathlib import Path
+        from eos.migrate import migrate_data
+        with tempfile.TemporaryDirectory() as d:
+            old, new = Path(d) / "Upright", Path(d) / "Eos"
+            (old / "sounds").mkdir(parents=True)
+            (new / "sounds").mkdir(parents=True)
+            (old / "settings.json").write_text('{"work_minutes": 40}')
+            (old / "sounds" / "chime.wav").write_bytes(b"x")
+            self.assertTrue(migrate_data(new, old))
+            self.assertEqual((new / "settings.json").read_text(), '{"work_minutes": 40}')
+            self.assertTrue((new / "sounds" / "chime.wav").exists())
+            (new / "settings.json").write_text('{"work_minutes": 30}')   # new settings win next time
+            self.assertFalse(migrate_data(new, old))
+            self.assertEqual((new / "settings.json").read_text(), '{"work_minutes": 30}')
+
+    def test_nothing_to_migrate(self):
+        import tempfile
+        from pathlib import Path
+        from eos.migrate import migrate_data
+        with tempfile.TemporaryDirectory() as d:
+            new = Path(d) / "Eos"
+            new.mkdir()
+            self.assertFalse(migrate_data(new, Path(d) / "Upright"))
+
+
+if __name__ == "__main__":
+    unittest.main()
