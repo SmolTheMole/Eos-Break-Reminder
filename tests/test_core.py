@@ -311,5 +311,22 @@ class TestMigration(unittest.TestCase):
             self.assertFalse(migrate_data(new, Path(d) / "Upright"))
 
 
+
+
+class TestShortcut(unittest.TestCase):
+    def test_script_has_target_icon_and_places(self):
+        from eos import shortcut
+        ps = shortcut.build_script(["start", "desktop"])
+        self.assertIn("run_eos.pyw", ps)
+        self.assertIn("eos.ico", ps)
+        self.assertIn("GetFolderPath('Programs')", ps)
+        self.assertIn("GetFolderPath('Desktop')", ps)
+        self.assertNotIn("GetFolderPath('Desktop')", shortcut.build_script(["start"]))
+
+    def test_quotes_are_escaped(self):
+        from eos import shortcut
+        self.assertEqual(shortcut._q("C:\\Users\\O'Neil"), "'C:\\Users\\O''Neil'")
+
+
 if __name__ == "__main__":
     unittest.main()

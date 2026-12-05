@@ -8,32 +8,15 @@ from __future__ import annotations
 import logging
 import threading
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 log = logging.getLogger(__name__)
 
 def make_icon(state: str = "normal") -> Image.Image:
-    """Dark rounded tile with the standing figure: orange normally, grey when paused,
-    and an orange tile with a dark figure when a break is overdue."""
+    """The Eos mark; grey orb when paused, orange tile when a break is overdue."""
+    from .icon import render
     from .ui_common import accent
-    S = 256
-    acc = accent() + (255,)
-    tile, fig = (38, 38, 36, 255), acc
-    if state == "paused":
-        fig = (150, 148, 140, 255)
-    elif state == "deferred":
-        tile, fig = acc, (36, 23, 10, 255)
-    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([8, 8, S - 8, S - 8], radius=60, fill=tile)
-    cx = S // 2
-    d.ellipse([cx - 24, 34, cx + 24, 82], fill=fig)                                          # head
-    d.line([(cx, 98), (cx, 166)], fill=fig, width=28)                                       # torso
-    d.line([(cx - 44, 142), (cx, 106), (cx + 44, 142)], fill=fig, width=22, joint="curve")  # arms
-    d.line([(cx - 34, 220), (cx, 160), (cx + 34, 220)], fill=fig, width=24, joint="curve")  # legs
-    for x, y, r in ((cx - 44, 142, 11), (cx + 44, 142, 11), (cx - 34, 220, 12), (cx + 34, 220, 12)):
-        d.ellipse([x - r, y - r, x + r, y + r], fill=fig)
-    return img.resize((64, 64), Image.LANCZOS)
+    return render(64, state, accent())
 
 
 class Tray:

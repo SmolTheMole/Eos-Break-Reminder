@@ -97,6 +97,29 @@ def rgba(rgb: Tuple[int, int, int], a: int) -> Tuple[int, int, int, int]:
 
 
 # -------------------------------------------------------------------- fonts
+def apply_window_icon(win, delay_ms: int = 0) -> None:
+    """Give a Tk window the Eos icon (Windows title bar and taskbar). Never raises.
+
+    customtkinter sets its own icon ~200 ms after a window opens, so pass delay_ms=300 for CTk windows."""
+    ico = ASSETS / "eos.ico"
+    if sys.platform != "win32" or not ico.exists():
+        return
+
+    def _do():
+        try:
+            win.iconbitmap(str(ico))
+        except Exception:
+            pass
+
+    if delay_ms:
+        try:
+            win.after(delay_ms, _do)
+        except Exception:
+            pass
+    else:
+        _do()
+
+
 def load_private_fonts() -> int:
     """Make Inter available to Tk for this process only. Call before creating Tk."""
     if sys.platform != "win32":

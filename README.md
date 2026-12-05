@@ -1,3 +1,5 @@
+<p align="center"><img src="eos/assets/eos.png" width="128" alt="Eos icon"></p>
+
 # Eos
 
 A break reminder for Windows that gets you out of the chair on a schedule you set (35 minutes by default).
@@ -79,6 +81,15 @@ The icon appears in the tray (click the `^` next to the clock and drag it out to
   Gaming mode (Soft nudge / Off), Settings, Open data folder, Quit.
 * **Left-click** the icon to open Settings. **Save** applies changes immediately.
 
+**Start menu and desktop shortcut with the icon:**
+
+```
+py -m eos --make-shortcut
+```
+
+This adds an "Eos" shortcut to the Start menu and the desktop (use `--make-shortcut start` for the Start menu
+only). Right-click it in the Start menu to pin it to Start or the taskbar.
+
 ## 5. Start with Windows
 
 Settings → General → **Start Eos when I sign in to Windows** → Save.
@@ -133,7 +144,7 @@ Apart from the optional start-with-Windows entry, Eos keeps nothing outside this
 
 ```
 py -m pip install pyinstaller
-py -m PyInstaller --noconfirm --windowed --name Eos --collect-all customtkinter --hidden-import pystray._win32 --add-data "eos/assets;eos/assets" run_eos.pyw
+py -m PyInstaller --noconfirm --windowed --name Eos --icon eos/assets/eos.ico --collect-all customtkinter --hidden-import pystray._win32 --add-data "eos/assets;eos/assets" run_eos.pyw
 ```
 
 The result is `dist\Eos\Eos.exe` plus its folder. Move the whole `dist\Eos` folder somewhere permanent
@@ -168,6 +179,8 @@ eos/
   stats.py             daily summary + CSV
   sound.py             synthesised chimes
   autostart.py         registry Run key
+  shortcut.py          creates the Start menu / desktop shortcut
+  icon.py              draws the app icon (python -m eos.icon rewrites assets/eos.ico and eos.png)
   migrate.py           one-time import of settings from the app's earlier name
   watchdog.py          restarts the app if the UI thread hangs
   ui_common.py         theme: colours, Inter font, drawing helpers

@@ -146,6 +146,16 @@ def _signed32(v: int) -> int:
 
 
 # ----------------------------------------------------------------- process setup
+def set_app_id(app_id: str = "Eos.BreakReminder") -> None:
+    """Make the taskbar group and show this app's icon instead of pythonw.exe's. Fails safe."""
+    if not IS_WINDOWS:
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(app_id))
+    except (AttributeError, OSError):
+        pass
+
+
 def set_dpi_awareness() -> str:
     """Must run before any Tk window exists. Returns which mode was set."""
     if not IS_WINDOWS:

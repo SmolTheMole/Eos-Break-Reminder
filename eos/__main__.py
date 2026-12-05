@@ -18,6 +18,8 @@ def parse_args(argv=None):
     p.add_argument("--debug", action="store_true", help="verbose logging (also printed to this console)")
     p.add_argument("--diag", action="store_true",
                    help="print what Eos detects (idle, lock, game, call) every 2 s; no reminders")
+    p.add_argument("--make-shortcut", nargs="?", const="all", choices=["all", "start"], metavar="WHERE",
+                   help="create an Eos shortcut with the icon in the Start menu (and on the desktop unless WHERE is 'start')")
     p.add_argument("--break-now", action="store_true", help="show a break right after starting")
     p.add_argument("--relaunched", type=int, default=0, help=argparse.SUPPRESS)
     return p.parse_args(argv)
@@ -67,7 +69,11 @@ def run_diag(cfg) -> None:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    if args.make_shortcut:
+        from . import shortcut
+        return shortcut.create(["start"] if args.make_shortcut == "start" else ["start", "desktop"])
     dpi_mode = winapi.set_dpi_awareness()  # before any window exists
+    winapi.set_app_id()
 
     from .config import Config, Paths
     paths = Paths.create(test=args.test)

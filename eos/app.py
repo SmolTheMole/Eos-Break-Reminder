@@ -21,7 +21,7 @@ from .posture import PostureArrow
 from .sound import Sounds
 from .stats import Stats
 from .toast import Toast
-from .ui_common import fmt_short, set_accent
+from .ui_common import apply_window_icon, fmt_short, set_accent
 from .watchdog import Watchdog
 
 log = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ class App:
         self.root = tk.Tk()
         self.root.withdraw()
         self.root.title("Eos")
+        apply_window_icon(self.root)
         self.root.report_callback_exception = self._tk_error
         self.q: "queue.Queue" = queue.Queue()
 

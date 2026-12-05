@@ -14,7 +14,7 @@ import customtkinter as ctk
 from . import winapi
 from .config import Config
 from .ui_common import GREY as G
-from .ui_common import ON_ACCENT, accent_hex, fmt_clock, mix, tk_family
+from .ui_common import ON_ACCENT, accent_hex, apply_window_icon, fmt_clock, mix, tk_family
 
 log = logging.getLogger(__name__)
 
@@ -94,6 +94,7 @@ class SettingsWindow:
 
         w = self.win = ctk.CTkToplevel(root, fg_color=G["window"])
         w.title("Eos settings" + ("  [TEST MODE]" if app.test_mode else ""))
+        apply_window_icon(w, delay_ms=300)
         w.geometry("880x760")
         w.minsize(720, 560)
         w.protocol("WM_DELETE_WINDOW", self.close)
