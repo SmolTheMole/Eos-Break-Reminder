@@ -22,6 +22,11 @@ Everything is optional and adjustable in a settings window. Settings apply immed
 
 *Eos is the Greek goddess of the dawn, the one who makes the sun rise.*
 
+**Download:** the easiest way is the ready-made Windows build. Open the [Releases](../../releases) page, download
+`Eos-windows.zip`, unzip it anywhere you like and double-click `Eos.exe`. No Python needed. (Windows SmartScreen may
+warn that the app is from an unknown publisher: click "More info", then "Run anyway".)
+Prefer to run from source? Follow the steps below.
+
 ---
 
 ## 1. Check your Python version
@@ -140,19 +145,24 @@ Everything lives in `%APPDATA%\Eos\` (Settings → General → Open data folder)
 
 Apart from the optional start-with-Windows entry, Eos keeps nothing outside this folder, and it never uses the network.
 
-## 9. Package as an .exe (optional)
+## 9. Build the .exe yourself (optional)
+
+**On your PC:** double-click `build_exe.bat` (or run it from the folder). It installs PyInstaller and builds
+`dist\Eos\Eos.exe`. Keep the whole `dist\Eos` folder together; move it somewhere permanent
+(e.g. `%LOCALAPPDATA%\Programs\Eos`), run the exe, then switch on "Start with Windows" in its settings.
+The command it runs, if you'd rather do it by hand:
 
 ```
 py -m pip install pyinstaller
 py -m PyInstaller --noconfirm --windowed --name Eos --icon eos/assets/eos.ico --collect-all customtkinter --hidden-import pystray._win32 --add-data "eos/assets;eos/assets" run_eos.pyw
 ```
 
-The result is `dist\Eos\Eos.exe` plus its folder. Move the whole `dist\Eos` folder somewhere permanent
-(e.g. `%LOCALAPPDATA%\Programs\Eos`), run the exe, then switch on "Start with Windows" in its settings.
-Add `--onefile` for a single exe; it starts a few seconds slower because it unpacks itself each time.
+**On GitHub:** `.github/workflows/build-exe.yml` builds the exe on a Windows machine whenever a release is
+published and attaches `Eos-windows.zip` to it. You can also run it by hand from the repo's **Actions** tab
+(the zip then appears under the run's artifacts).
 
-Unsigned executables built with PyInstaller are sometimes flagged by Windows SmartScreen or antivirus
-tools. If you share a build, say so; building it yourself from source avoids the problem.
+Unsigned executables built with PyInstaller are sometimes flagged by Windows SmartScreen or antivirus tools.
+The folder build (the default here) is flagged less often than `--onefile`, which also starts a few seconds slower.
 
 ## 10. For developers
 
@@ -162,6 +172,8 @@ py -m unittest discover -s tests -v     # scheduler tests with simulated time (n
 
 ```
 run_eos.pyw            launcher (no console)
+build_exe.bat          builds dist\Eos\Eos.exe on Windows
+.github/workflows/     builds the exe on GitHub when a release is published
 eos/
   __main__.py          CLI flags, logging, single instance, startup
   app.py               controller: ticks once a second, runs toasts / break screen / tray
