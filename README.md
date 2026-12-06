@@ -17,6 +17,18 @@ Everything is optional and adjustable in a settings window. Settings apply immed
 
 ## What it looks like
 
+**Break screen.** A calm, blurred screen on every monitor, with a countdown ring and a prompt you can edit.
+Snooze it (up to twice) or hold the Skip button for 3 seconds; hold Esc for 3 seconds to close it at any time.
+
+<p align="center"><img src="docs/break-screen.png" width="760" alt="The Eos break screen: a countdown ring, a prompt and Snooze and Hold to skip buttons over a blurred desktop"></p>
+
+**Settings.** Everything is adjustable and applies as soon as you save, with no restart.
+
+<p align="center">
+  <img src="docs/settings-timer.png" width="400" alt="Eos settings, Timer page">
+  <img src="docs/settings-nudges.png" width="400" alt="Eos settings, Cursor nudges page">
+</p>
+
 **Cursor nudges.** A countdown follows your pointer before each break (turning solid orange for the last
 5 seconds), and a "since you stood" note appears after long stretches of sitting. Shake the mouse to send
 either one away.
@@ -27,7 +39,7 @@ either one away.
 
 <p align="center"><img src="docs/posture.gif" width="200" alt="The posture reminder: an orange orb rises and shrinks away"></p>
 
-<sub>Images are rendered by Eos's own drawing code on a sample desktop.</sub>
+<sub>The cursor nudge and posture images are rendered by Eos's own drawing code on a sample desktop; the break screen and settings are screenshots.</sub>
 
 > **Status: beta (v0.2).** Eos has been built and used on one Windows PC. The scheduling logic is unit-tested,
 > but many Windows-specific parts (multi-monitor with mixed DPI, exclusive full-screen games, call detection
