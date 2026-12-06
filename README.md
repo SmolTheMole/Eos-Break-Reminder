@@ -41,7 +41,7 @@ either one away.
 
 <sub>The cursor nudge and posture images are rendered by Eos's own drawing code on a sample desktop; the break screen and settings are screenshots.</sub>
 
-> **Status: beta (v0.2).** Eos has been built and used on one Windows PC. The scheduling logic is unit-tested,
+> **Note:** Eos has been built and used on one Windows PC. The scheduling logic is unit-tested,
 > but many Windows-specific parts (multi-monitor with mixed DPI, exclusive full-screen games, call detection
 > for less common apps, the PyInstaller build) have had little testing elsewhere. Bug reports are welcome:
 > please attach `eos.log` (see [Files](#8-files)).
