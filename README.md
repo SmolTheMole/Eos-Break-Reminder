@@ -15,6 +15,20 @@ A break reminder for Windows that gets you out of the chair on a schedule you se
 
 Everything is optional and adjustable in a settings window. Settings apply immediately, no restart.
 
+## What it looks like
+
+**Cursor nudges.** A countdown follows your pointer before each break (turning solid orange for the last
+5 seconds), and a "since you stood" note appears after long stretches of sitting. Shake the mouse to send
+either one away.
+
+<p align="center"><img src="docs/cursor-nudges.png" width="760" alt="Three cursor nudges: a countdown, a 'since you stood' note and the final-seconds warning"></p>
+
+**Posture reminder.** A glowing orb rises on screen as a cue to sit tall, then fades away.
+
+<p align="center"><img src="docs/posture.gif" width="200" alt="The posture reminder: an orange orb rises and shrinks away"></p>
+
+<sub>Images are rendered by Eos's own drawing code on a sample desktop.</sub>
+
 > **Status: beta (v0.2).** Eos has been built and used on one Windows PC. The scheduling logic is unit-tested,
 > but many Windows-specific parts (multi-monitor with mixed DPI, exclusive full-screen games, call detection
 > for less common apps, the PyInstaller build) have had little testing elsewhere. Bug reports are welcome:
