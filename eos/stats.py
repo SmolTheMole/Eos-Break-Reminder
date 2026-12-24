@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 FIELDS = ["timestamp", "event", "duration_s", "sat_for_s", "detail"]
 # Events after which you are no longer sitting: they close a "sit".
-SIT_ENDING = {"break_taken", "break_skipped", "break_error", "idle_reset"}
+SIT_ENDING = {"break_taken", "break_skipped", "break_error", "idle_reset", "stand_start"}
 
 
 class Stats:
@@ -23,6 +23,7 @@ class Stats:
         self.day = date.today()
         self.counts: Counter = Counter()
         self.longest_sit = 0.0
+        self.stood = 0.0  # seconds spent in standing mode today
         self._load_today()
 
     def _load_today(self) -> None:
@@ -38,6 +39,8 @@ class Stats:
                     self.counts[kind] += 1
                     if kind in SIT_ENDING:
                         self.longest_sit = max(self.longest_sit, float(row.get("sat_for_s") or 0))
+                    if kind == "stand_end":
+                        self.stood += float(row.get("duration_s") or 0)
         except (OSError, ValueError, csv.Error):
             log.exception("could not read today's stats from %s", self.path)
 
@@ -46,12 +49,15 @@ class Stats:
             self.day = date.today()
             self.counts.clear()
             self.longest_sit = 0.0
+            self.stood = 0.0
 
     def record(self, ev: Event) -> None:
         self._rollover()
         self.counts[ev.kind] += 1
         if ev.kind in SIT_ENDING:
             self.longest_sit = max(self.longest_sit, ev.sat_for_s)
+        if ev.kind == "stand_end":
+            self.stood += ev.duration_s
         if not self.enabled:
             return
         try:
@@ -67,7 +73,7 @@ class Stats:
         except OSError:
             log.exception("could not write %s (is it open in Excel?)", self.path)
 
-    def summary(self, current_sit_s: float = 0.0) -> tuple[str, str]:
+    def summary(self, current_sit_s: float = 0.0, current_stand_s: float = 0.0) -> tuple[str, str]:
         self._rollover()
         guided = self.counts["break_taken"]
         natural = self.counts["idle_reset"]
@@ -77,4 +83,7 @@ class Stats:
         if skipped:
             line1 += f", {skipped} skipped"
         line2 = f"Longest sit today: {int(longest // 60)} min"
+        stood = self.stood + current_stand_s
+        if stood >= 60:
+            line2 += f", standing: {int(stood // 60)} min"
         return line1, line2

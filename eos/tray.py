@@ -13,7 +13,7 @@ from PIL import Image
 log = logging.getLogger(__name__)
 
 def make_icon(state: str = "normal") -> Image.Image:
-    """The Eos mark; grey orb when paused, orange tile when a break is overdue."""
+    """The Eos mark; grey orb when paused, green while standing, orange tile when a break is overdue."""
     from .icon import render
     from .ui_common import accent
     return render(64, state, accent())
@@ -37,6 +37,8 @@ class Tray:
             Item(text(lambda: app.summary_lines()[1]), None, enabled=False),
             Menu.SEPARATOR,
             Item("Break now", lambda: post(app.break_now)),
+            Item(text(app.standing_label), lambda: post(app.toggle_standing, "tray"),
+                 checked=lambda item: app.is_standing()),
             Item("Pause", Menu(
                 Item("30 minutes", lambda: post(app.pause_for, 30)),
                 Item("1 hour", lambda: post(app.pause_for, 60)),

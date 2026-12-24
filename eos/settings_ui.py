@@ -11,7 +11,7 @@ from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
 
-from . import winapi
+from . import hotkey, winapi
 from .config import Config
 from .ui_common import GREY as G
 from .ui_common import ON_ACCENT, accent_hex, apply_window_icon, fmt_clock, mix, tk_family
@@ -23,11 +23,12 @@ SECTIONS = [
     ("break", "Break screen", "What you see while you're on a break."),
     ("nudges", "Cursor nudges", "Small reminders that float next to your pointer. Shake the mouse to send one away."),
     ("posture", "Posture", "A glowing arrow rises on screen to remind you to sit tall."),
+    ("standing", "Standing", "For a standing desk: tell Eos you're up, and it stops counting that as sitting."),
     ("sound", "Sound", "Chimes for the heads-up, nudges and the end of a break."),
     ("games", "Games & calls", "Never cover a game or a meeting: these get a soft corner nudge instead."),
     ("general", "General", "Startup, idle detection and logs."),
 ]
-FOOTER_ACTION = {"nudges": "Try a nudge", "posture": "Play it now"}
+FOOTER_ACTION = {"nudges": "Try a nudge", "posture": "Play it now", "standing": "Try the nudge"}
 
 
 def _minutes(v: float) -> str:
@@ -136,7 +137,7 @@ class SettingsWindow:
         self.content = ctk.CTkFrame(body, fg_color=G["window"], corner_radius=0)
         self.content.pack(side="left", fill="both", expand=True)
 
-        builders = {"timer": self._timer, "break": self._break, "nudges": self._nudges, "posture": self._posture,
+        builders = {"timer": self._timer, "break": self._break, "nudges": self._nudges, "posture": self._posture, "standing": self._standing,
                     "sound": self._sound, "games": self._games, "general": self._general}
         for key, label, sub in SECTIONS:
             page = ctk.CTkScrollableFrame(self.content, fg_color=G["window"], corner_radius=0,
@@ -180,7 +181,8 @@ class SettingsWindow:
                      cfg.warning_seconds, integer=True)
         self._segmented(c, "warning_style", "Show it", {"cursor": "Next to the cursor", "toast": "Corner toast"},
                         cfg.warning_style)
-        c = self._card(p, title="Sitting time", subtitle="Tells you how long it's been since you last stood up.",
+        c = self._card(p, title="Sitting time", subtitle="Tells you how long it's been since you last stood up "
+                       "(or how long you've been standing, in standing mode).",
                        switch=("sit_nudge_enabled", cfg.sit_nudge_enabled))
         self._slider(c, "sit_nudge_minutes", "Show after sitting for", 5, 60, 5, _minutes, cfg.sit_nudge_minutes)
         self._slider(c, "sit_nudge_repeat_minutes", "Then again every", 5, 30, 5, _minutes,
@@ -195,7 +197,19 @@ class SettingsWindow:
         c = self._card(p, title="Posture reminder", subtitle="Plays once, in the middle of the screen you're on. "
                        "It never takes focus or blocks clicks.", switch=("posture_enabled", cfg.posture_enabled))
         self._slider(c, "posture_minutes", "Every", 5, 60, 5, _minutes, cfg.posture_minutes,
-                     hint="Skipped while you're gaming, in a call, away, or about to take a break.")
+                     hint="Skipped while you're gaming, in a call, away, or about to take a break. "
+                          "Keeps playing in standing mode.")
+
+    def _standing(self, p, cfg):
+        c = self._card(p, eyebrow="STANDING TIME")
+        self._slider(c, "stand_minutes", "Nudge me to change position after", 5, 120, 5, _minutes, cfg.stand_minutes,
+                     hint="Standing mode then switches itself off and the sitting timer starts, so you can't forget "
+                          "it. Stepping away or locking the PC ends it too.")
+        c = self._card(p, eyebrow="SWITCH IT ON AND OFF")
+        self._entry(c, "stand_hotkey", "Hotkey", cfg.stand_hotkey,
+                    hint="Works in any app. For example Ctrl+Alt+S, Ctrl+Shift+F9 or Win+Shift+U; leave it empty for "
+                         "none. You can also use Standing mode in the tray menu. If AltGr plus this letter types a "
+                         "character on your keyboard, pick another one.")
 
     def _sound(self, p, cfg):
         c = self._card(p, title="Chimes", subtitle="Heads-up, soft nudges and the end of each break.",
@@ -336,6 +350,18 @@ class SettingsWindow:
         self.getters[key] = lambda: bool(sw.get())
         self._hint(parent, hint)
 
+    def _entry(self, parent, key, label, value, hint=None) -> None:
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=(6, 6))
+        ctk.CTkLabel(row, text=label, font=self.f["body"], text_color=G["text"], anchor="w").pack(side="left")
+        e = ctk.CTkEntry(row, width=180, height=36, corner_radius=10, border_width=1, justify="center",
+                         border_color=G["card_border"], fg_color=G["sidebar"], text_color=G["text"],
+                         font=self.f["body13"])
+        e.insert(0, value)
+        e.pack(side="right")
+        self.getters[key] = lambda: e.get().strip()
+        self._hint(parent, hint)
+
     def _segmented(self, parent, key, label, options, value, hint=None) -> None:
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", pady=(6, 6))
@@ -374,11 +400,14 @@ class SettingsWindow:
         self.action.configure(text=FOOTER_ACTION.get(key, "Preview break"))
 
     def _footer_action(self) -> None:
-        self.save(close=False)
+        if not self.save(close=False):
+            return
         if self.current == "nudges":
             self.app.post(self.app.demo_nudge)
         elif self.current == "posture":
             self.app.post(self.app.play_posture)
+        elif self.current == "standing":
+            self.app.post(self.app.demo_standing)
         else:
             self.app.post(self.app.break_now)
 
@@ -415,17 +444,24 @@ class SettingsWindow:
             data[key] = get()
         return Config.from_dict(data)
 
-    def save(self, close: bool = True) -> None:
+    def save(self, close: bool = True) -> bool:
+        try:
+            hotkey.normalise(self.getters["stand_hotkey"]())
+        except ValueError as exc:  # say so instead of quietly falling back to the default
+            self.show("standing")
+            self.status.configure(text=f"Not saved: the hotkey {exc}", text_color="#e07a6b")
+            return False
         try:
             self.app.apply_config(self.collect())
         except Exception as exc:
             log.exception("saving settings failed")
             self.status.configure(text=f"Could not save: {exc}", text_color="#e07a6b")
-            return
+            return False
         if close:
             self.close()
         else:
             self.status.configure(text="Saved " + time.strftime("%H:%M"), text_color=G["text3"])
+        return True
 
     def close(self) -> None:
         for j in self._jobs:

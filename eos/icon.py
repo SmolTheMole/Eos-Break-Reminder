@@ -41,7 +41,8 @@ def _orb(d: int, light, deep) -> Image.Image:
 
 
 def render(size: int = 256, state: str = "normal", accent: Tuple[int, int, int] = (242, 184, 128)) -> Image.Image:
-    """state: normal | paused (grey orb) | deferred (orange tile, dark orb: a break is waiting)."""
+    """state: normal | paused (grey orb) | deferred (orange tile, dark orb: a break is waiting)
+    | standing (green orb)."""
     S = BASE
     light = _lerp(accent, (255, 255, 255), 0.30)
     deep = _lerp(accent, (150, 70, 20), 0.30)
@@ -50,6 +51,8 @@ def render(size: int = 256, state: str = "normal", accent: Tuple[int, int, int] 
     chevron = ON_ORB
     if state == "paused":
         light, deep, line = (176, 173, 166), (120, 118, 112), (120, 118, 112)
+    elif state == "standing":
+        light, deep, line, chevron = (178, 224, 178), (92, 158, 112), (130, 194, 142), (14, 34, 20)
     elif state == "deferred":
         tile_top, tile_bottom = _lerp(accent, (255, 255, 255), 0.12), _lerp(accent, (150, 70, 20), 0.12)
         light, deep, line, chevron = (46, 40, 34), (30, 26, 22), (46, 40, 34), accent

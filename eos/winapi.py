@@ -127,6 +127,11 @@ if IS_WINDOWS:
     _sig(shell32.SHQueryUserNotificationState, [ctypes.POINTER(ctypes.c_int)], ctypes.c_long)
     _sig(powrprof.CallNtPowerInformation, [ctypes.c_int, ctypes.c_void_p, wt.ULONG, ctypes.c_void_p, wt.ULONG],
          ctypes.c_long)
+    _sig(user32.RegisterHotKey, [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT])
+    _sig(user32.UnregisterHotKey, [wt.HWND, ctypes.c_int])
+    _sig(user32.GetMessageW, [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT], ctypes.c_int)
+    _sig(user32.PeekMessageW, [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT])
+    _sig(user32.PostThreadMessageW, [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM])
     if shcore is not None:
         _sig(shcore.GetDpiForMonitor, [wt.HMONITOR, ctypes.c_int, ctypes.POINTER(wt.UINT),
                                        ctypes.POINTER(wt.UINT)], ctypes.c_long)
@@ -253,6 +258,40 @@ def key_down(vk: int) -> bool:
     except Exception:
         _fail("key_down")
         return False
+
+
+# Global hotkey: all but stop_hotkey_thread must run on the same thread, the one that waits (see hotkey.py).
+_HOTKEY_ID = 1
+WM_HOTKEY, WM_QUIT, MOD_NOREPEAT = 0x0312, 0x0012, 0x4000
+
+
+def hotkey_thread_id() -> int:
+    """This thread's id; also makes sure it has a message queue, so WM_QUIT can reach it."""
+    msg = wt.MSG()
+    user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+    return kernel32.GetCurrentThreadId()
+
+
+def register_hotkey(mods: int, vk: int) -> bool:
+    return bool(user32.RegisterHotKey(None, _HOTKEY_ID, mods | MOD_NOREPEAT, vk))
+
+
+def wait_hotkey() -> bool:
+    """Blocks until the hotkey is pressed (True) or the thread is told to stop (False)."""
+    msg = wt.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        if msg.message == WM_HOTKEY:
+            return True
+    return False
+
+
+def unregister_hotkey() -> None:
+    user32.UnregisterHotKey(None, _HOTKEY_ID)
+
+
+def stop_hotkey_thread(tid: int) -> None:
+    if IS_WINDOWS and tid:
+        user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
 
 
 def notification_state() -> int:

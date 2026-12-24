@@ -2,6 +2,8 @@
 
   countdown  "28 s until break" with a shrinking ring; solid orange for the last 5 s
   sit        "20 min since you stood"
+  stand      "20 min standing" (standing mode)
+  stand_over "45 min standing: switch position or walk"
 
 Both are click-through layered windows (see layered.py), follow the pointer at
 ~60 fps, and disappear with a little poof when you shake the mouse.
@@ -122,6 +124,21 @@ def _seated_icon(size: int, color) -> Image.Image:
     return big.resize((size, size), Image.LANCZOS)
 
 
+def _standing_icon(size: int, color) -> Image.Image:
+    """Stroke icon of a standing person, to match the seated one."""
+    big = Image.new("RGBA", (size * SS, size * SS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    k = size * SS / 24.0
+    w = max(1, int(2.2 * k))
+    for pts in ([(12, 8), (12, 14)], [(8, 13), (12, 8), (16, 13)], [(9, 22), (12, 14), (15, 22)]):
+        d.line([(x * k, y * k) for x, y in pts], fill=color, width=w, joint="curve")
+        for x, y in (pts[0], pts[-1]):
+            d.ellipse([x * k - w / 2, y * k - w / 2, x * k + w / 2, y * k + w / 2], fill=color)
+    r = 2 * k
+    d.ellipse([12 * k - r, 4 * k - r, 12 * k + r, 4 * k + r], outline=color, width=w)
+    return big.resize((size, size), Image.LANCZOS)
+
+
 class BubbleRenderer:
     """Draws the nudge bubble (with its shadow) for a given screen scale."""
 
@@ -165,10 +182,11 @@ class BubbleRenderer:
             track = (36, 23, 10, 46) if urgent else (255, 255, 255, 38)
             img.alpha_composite(ring_layer(icon_px, frac, 3 * s, color, track), (ix, iy))
         else:
-            key = (icon_px, accent())
+            key = (icon, icon_px, accent())
             if key not in self._icon_cache:
                 tile = rounded_layer((icon_px, icon_px), 8 * s, rgba(accent(), 41))
-                glyph = _seated_icon(int(16 * s), rgba(accent(), 255))
+                draw_glyph = _standing_icon if icon == "stand" else _seated_icon
+                glyph = draw_glyph(int(16 * s), rgba(accent(), 255))
                 off = (icon_px - glyph.size[0]) // 2
                 tile.alpha_composite(glyph, (off, off))
                 self._icon_cache = {key: tile}
@@ -226,16 +244,17 @@ def poof_frame(bubble: Image.Image, t: float, scale: float) -> Image.Image:
 
 # ---------------------------------------------------------- the nudge
 class CursorNudge:
-    """kind="countdown" (seconds until the break) or "sit" (minutes sat). Call close() to remove."""
+    """kind="countdown" (seconds until the break), "sit", "stand" or "stand_over" (minutes so far).
+    Call close() to remove."""
 
-    def __init__(self, root: tk.Misc, *, kind: str, seconds: float = 30, sit_minutes: int = 20,
+    def __init__(self, root: tk.Misc, *, kind: str, seconds: float = 30, minutes: int = 20,
                  duration: Optional[float] = None, sensitivity: str = "normal",
                  on_close: Optional[Callable[[str], None]] = None):
         self.root, self.kind, self.on_close = root, kind, on_close
         self.t0 = time.monotonic()
         self.end_at = self.t0 + seconds
         self.total = max(1.0, seconds)
-        self.sit_minutes = sit_minutes
+        self.minutes = minutes
         self.duration = duration
         self.phase = "in"
         self.phase_t = self.t0
@@ -266,7 +285,10 @@ class CursorNudge:
             urgent = secs <= 5
             return (f"{secs} s", "time to stand" if urgent else "until break", "ring",
                     rem / self.total, urgent)
-        return (f"{self.sit_minutes} min", "since you stood", "sit", 1.0, False)
+        sub, icon = {"stand": ("standing", "stand"),
+                     "stand_over": ("standing: switch position or walk", "stand"),
+                     }.get(self.kind, ("since you stood", "sit"))
+        return (f"{self.minutes} min", sub, icon, 1.0, False)
 
     def _ensure_scale(self, mon: winapi.Monitor) -> None:
         s = mon.scale

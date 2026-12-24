@@ -11,7 +11,7 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from . import APP_NAME
+from . import APP_NAME, hotkey
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +93,9 @@ class Config:
     # posture reminder (the rising arrow)
     posture_enabled: bool = True
     posture_minutes: float = 15.0
+    # standing mode (tray or hotkey)
+    stand_minutes: float = 45.0       # ends itself after this long, so it can't be forgotten
+    stand_hotkey: str = "Ctrl+Alt+S"  # empty = no hotkey
     # break screen
     prompts: list = field(default_factory=lambda: list(DEFAULT_PROMPTS))
     # games and calls
@@ -147,6 +150,11 @@ class Config:
             if getattr(self, name) not in choices:
                 log.warning("settings: %s=%r invalid, using %r", name, getattr(self, name), choices[0])
                 setattr(self, name, choices[0])
+        try:
+            self.stand_hotkey = hotkey.normalise(self.stand_hotkey)
+        except ValueError as exc:
+            log.warning("settings: stand_hotkey %r %s; using %r", self.stand_hotkey, exc, Config.stand_hotkey)
+            self.stand_hotkey = Config.stand_hotkey
         if not self.prompts:
             self.prompts = list(DEFAULT_PROMPTS)
 
@@ -197,6 +205,7 @@ BOUNDS = {
     "sit_nudge_repeat_minutes": (0.5, 120),
     "sit_nudge_seconds": (3, 120),
     "posture_minutes": (0.25, 180),
+    "stand_minutes": (1, 240),
 }
 CHOICES = {
     "game_mode": ("soft", "off"),
@@ -220,6 +229,7 @@ TEST_OVERRIDES = {
     "sit_nudge_minutes": 0.25,
     "sit_nudge_repeat_minutes": 0.5,
     "posture_minutes": 0.4,
+    "stand_minutes": 2.0,
 }
 
 

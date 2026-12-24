@@ -13,8 +13,10 @@ from typing import List, Optional
 
 from . import autostart, winapi
 from .config import Config, Paths, load_state, save_state
-from .core import BREAK, DEFERRED, PAUSED, WARNING, Action, Context, Event, Scheduler, Timing, fmt_duration
+from .core import (BREAK, DEFERRED, PAUSED, STANDING, WARNING, Action, Context, Event, Scheduler, Timing,
+                   fmt_duration)
 from .detect import Detector
+from .hotkey import Hotkey
 from .nudges import CursorNudge
 from .overlay import BreakOverlay
 from .posture import PostureArrow
@@ -65,6 +67,7 @@ class App:
         self.watchdog = Watchdog(relaunch_cmd)
         from .tray import Tray
         self.tray = Tray(self)
+        self.hotkey = Hotkey(lambda: self.post(self.toggle_standing, "hotkey"))
 
     # ------------------------------------------------------------------ run
     def run(self, break_now: bool = False) -> None:
@@ -72,6 +75,7 @@ class App:
             autostart.sync(self.cfg.start_with_windows)
         self.tray.start()
         self.watchdog.start()
+        self.root.after(8000, self._set_hotkey)  # after the hello toast, so a problem gets its own
         self.root.after(100, self._poll)
         self.root.after(1000, self._tick)
         if break_now:
@@ -175,8 +179,10 @@ class App:
                 self._start_break()
             elif a.kind == "nudge":
                 self._soft_nudge(a.ctx or self.ctx)
-            elif a.kind == "sit_nudge":
-                self._sit_nudge(a.seconds)
+            elif a.kind in ("sit_nudge", "stand_nudge"):
+                self._time_nudge(a.kind, a.seconds)
+            elif a.kind == "stand_over":
+                self._stand_over(a.seconds, a.ctx or self.ctx)
             elif a.kind == "posture":
                 self.play_posture(scheduled=True)
             elif a.kind == "state":
@@ -228,13 +234,39 @@ class App:
         self._show_toast(title="", countdown_title="Break in {s} s", kind="warn", seconds=seconds,
                          body="Finish what you're doing, then stand up.")
 
-    def _sit_nudge(self, sat_s: float) -> None:
+    def _time_nudge(self, kind: str, spent_s: float) -> None:
+        """"20 min since you stood" / "20 min standing"."""
         if self._floating_busy():
-            log.info("sitting nudge postponed (something else is on screen)")
-            self.sched.retry_ambient("sit_nudge", time.time())
+            log.info("%s postponed (something else is on screen)", kind)
+            self.sched.retry_ambient(kind, time.time())
             return
-        self.sit = CursorNudge(self.root, kind="sit", sit_minutes=max(1, int(sat_s // 60)),
+        self.sit = CursorNudge(self.root, kind="stand" if kind == "stand_nudge" else "sit",
+                               minutes=max(1, int(spent_s // 60)),
                                duration=self.cfg.sit_nudge_seconds, sensitivity=self.cfg.shake_sensitivity)
+
+    def _stand_over(self, stood_s: float, ctx: Context) -> None:
+        """Standing time is up: a cursor nudge, or the corner nudge in a game or call."""
+        self.sounds.play("nudge")
+        minutes = max(1, int(round(stood_s / 60)))
+        if ctx.exclusive_fullscreen:
+            log.info("standing nudge: chime only (exclusive full screen)")
+            return
+        if ctx.normal and self.overlay is None:
+            self._close_ambient()
+            self.sit = CursorNudge(self.root, kind="stand_over", minutes=minutes,
+                                   duration=max(20, self.cfg.sit_nudge_seconds),
+                                   sensitivity=self.cfg.shake_sensitivity)
+            if not self.sit.closed:
+                return
+        self._show_toast(title=f"{minutes} min standing", kind="nudge", seconds=self.cfg.soft_nudge_seconds,
+                         body="Switch position or walk a bit. The sitting timer is running again.")
+
+    def _close_ambient(self) -> None:
+        for o in (self.sit, self.countdown):
+            if o is not None:
+                o.close(fade=False)
+        if self.posture is not None:
+            self.posture.close()
 
     def play_posture(self, scheduled: bool = False) -> None:
         if self._floating_busy():
@@ -243,6 +275,12 @@ class App:
                 self.sched.retry_ambient("posture", time.time())
             return
         self.posture = PostureArrow(self.root)
+
+    def demo_standing(self) -> None:
+        """From settings: what you'll see when standing time is up."""
+        if not self._floating_busy():
+            self.sit = CursorNudge(self.root, kind="stand_over", minutes=max(1, int(self.cfg.stand_minutes)),
+                                   duration=12, sensitivity=self.cfg.shake_sensitivity)
 
     def demo_nudge(self) -> None:
         """From settings: show a 12-second countdown nudge that isn't tied to the timer."""
@@ -328,6 +366,46 @@ class App:
         log.info("resumed")
         self._info_toast("Resumed", self.sched.status(time.time()) + ".", 4)
 
+    def toggle_standing(self, how: str = "") -> None:
+        """Tray item and hotkey: "I'm standing" / "I'm sitting again"."""
+        now = time.time()
+        if self.sched.phase == BREAK:
+            log.info("standing toggle ignored: a break is on screen")
+            return
+        # Look again right now: a toast could minimise an exclusive full-screen game.
+        self.ctx, self.ctx_at = self.detector.detect(), now
+        if self.sched.phase == STANDING:
+            acts, evs = self.sched.stop_standing(now, how)
+            carried_on = evs[0].kind == "stand_cancelled"
+            title, chime = "Standing mode off", "warn"
+        else:
+            if self.sched.phase == PAUSED:  # you're clearly back
+                self.state.pop("pause_until", None)
+                save_state(self.paths.state, self.state)
+            acts, evs = self.sched.start_standing(now, how)
+            carried_on = False
+            title, chime = "Standing mode on", "end"
+        self._handle(evs, acts)
+        if self.sit is not None:
+            self.sit.close(fade=False)  # "20 min since you stood" is no longer true
+        if self.ctx.exclusive_fullscreen:
+            self.sounds.play(chime)  # rising chime = on, single note = off
+            return
+        left = fmt_duration(self.sched.seconds_until_due(time.time()))
+        if self.sched.phase == STANDING:
+            body = f"I'll nudge you to change position in {left}."
+        elif carried_on:
+            body = "That was quick, so your sitting time carries on as before."
+        else:
+            body = f"Next break in {left}."
+        self._info_toast(title, body, 4)
+
+    def _set_hotkey(self) -> None:
+        combo = self.cfg.stand_hotkey
+        if not self._quitting and not self.hotkey.set(combo):
+            self._info_toast("Hotkey not available", f"{combo} is already used by another program. Pick another "
+                             "one in Settings, Standing. The tray menu works too.", 10)
+
     def set_game_mode(self, mode: str) -> None:
         cfg = Config.from_dict({**self.cfg.to_dict(), "game_mode": mode})
         self.apply_config(cfg)
@@ -368,6 +446,8 @@ class App:
         set_accent(new.accent_color)
         self.stats.enabled = new.csv_logging
         self.sched.update_timing(Timing.from_config(new), time.time())
+        if new.stand_hotkey != old.stand_hotkey:
+            self._set_hotkey()
         if new.debug_logging != old.debug_logging:
             logging.getLogger().setLevel(logging.DEBUG if new.debug_logging else logging.INFO)
         if self.test_mode:
@@ -383,6 +463,8 @@ class App:
     def quit(self) -> None:
         log.info("quit requested")
         self._quitting = True
+        self._handle(self.sched.stop_standing(time.time(), "quit")[1], [])
+        self.hotkey.stop()
         if self.overlay is not None:
             self.overlay.destroy_now()
             self.overlay = None
@@ -406,13 +488,23 @@ class App:
         return self.sched.status(time.time())
 
     def summary_lines(self):
-        return self.stats.summary(self.sched.sit_seconds(time.time()))
+        now = time.time()
+        return self.stats.summary(self.sched.sit_seconds(now),
+                                  now - self.sched.stand_start if self.is_standing() else 0.0)
+
+    def is_standing(self) -> bool:
+        return self.sched.phase == STANDING
+
+    def standing_label(self) -> str:
+        combo = self.cfg.stand_hotkey
+        return "Standing mode" + (f" ({combo})" if combo else "")
 
     def is_paused(self) -> bool:
         return self.sched.phase == PAUSED
 
     def icon_state(self) -> str:
-        return {PAUSED: "paused", DEFERRED: "deferred", BREAK: "break"}.get(self.sched.phase, "normal")
+        return {PAUSED: "paused", DEFERRED: "deferred", BREAK: "break",
+                STANDING: "standing"}.get(self.sched.phase, "normal")
 
     def context_report(self) -> str:
         ctx = self.detector.detect()
