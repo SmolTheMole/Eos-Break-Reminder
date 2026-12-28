@@ -82,7 +82,7 @@ class Detector:
         quns = winapi.notification_state()
         disp = winapi.display_required()
         d.update(quns=quns, display_required=disp,
-                 fg_process=fg.process if fg else "", fg_title=(fg.title[:60] if fg else ""),
+                 fg_process=fg.process if fg else "", fg_path=fg.path if fg else "", fg_title=(fg.title[:60] if fg else ""),
                  fg_fullscreen=bool(fg and fg.fullscreen), fg_own=bool(fg and fg.pid == self.own_pid))
 
         # ---- calls ----

@@ -70,6 +70,7 @@ class SettingsWindow:
         self.app = app
         self.root = root
         self.getters: Dict[str, Callable] = {}
+        self.textboxes: Dict[str, ctk.CTkTextbox] = {}
         self.pages: Dict[str, ctk.CTkScrollableFrame] = {}
         self.nav: Dict[str, ctk.CTkButton] = {}
         self.current = ""
@@ -225,6 +226,10 @@ class SettingsWindow:
                          hint="Also covers full-screen video and slideshows. Normal maximised windows don't count.")
         self._textbox(c, "game_processes", cfg.game_processes, 110,
                       "Game processes, one .exe per line. Only needed for windowed games.")
+        self._switch_row(c, "ask_new_apps", "Ask me about apps Eos hasn't seen", cfg.ask_new_apps,
+                         hint="One small question per app: is it a game? A yes adds it to the list above. "
+                              "Common apps such as browsers and Office are left out.")
+        self._button(c, "Ask about all apps again", self._ask_again)
         c = self._card(p, eyebrow="CALLS AND SCREEN SHARING")
         self._segmented(c, "call_mode", "During calls", {"soft": "Soft nudge", "pause": "Pause (silent)"},
                         cfg.call_mode)
@@ -378,6 +383,7 @@ class SettingsWindow:
                             font=self.f["body13"])
         tb.insert("1.0", "\n".join(lines))
         tb.pack(fill="x", pady=(4, 8))
+        self.textboxes[key] = tb
         self.getters[key] = lambda: [ln.strip() for ln in tb.get("1.0", "end").splitlines() if ln.strip()]
 
     def _button(self, parent, text, command) -> None:
@@ -431,6 +437,17 @@ class SettingsWindow:
         except Exception as exc:
             log.debug("settings refresh failed: %s", exc)
         self._jobs.append(self.win.after(2000, self._refresh))
+
+    def add_line(self, key: str, line: str) -> None:
+        """A setting changed while this window is open: keep the box in step."""
+        tb = self.textboxes[key]
+        text = tb.get("1.0", "end").strip("\n")
+        tb.delete("1.0", "end")
+        tb.insert("1.0", f"{text}\n{line}".strip("\n"))
+
+    def _ask_again(self) -> None:
+        self.app.ask_all_apps_again()
+        self.status.configure(text="Done. Your game list stays as it is.", text_color=G["text3"])
 
     def _test_chime(self) -> None:
         vol = self.getters["chime_volume"]()

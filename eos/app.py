@@ -17,9 +17,11 @@ from .core import (BREAK, DEFERRED, PAUSED, STANDING, WARNING, Action, Context, 
                    fmt_duration)
 from .detect import Detector
 from .hotkey import Hotkey
+from .newapps import AppWatch
 from .nudges import CursorNudge
 from .overlay import BreakOverlay
 from .posture import PostureArrow
+from .prompt import AppPrompt
 from .sound import Sounds
 from .stats import Stats
 from .toast import Toast
@@ -45,6 +47,8 @@ class App:
         self.sounds = Sounds(paths.sounds, cfg)
         self.stats = Stats(paths.csv, cfg.csv_logging)
         self.state = load_state(paths.state)
+        self.apps = AppWatch(self.state.get("apps"))
+        self.app_prompt: Optional[AppPrompt] = None
         now = time.time()
         self.sched = Scheduler(Timing.from_config(cfg), now)
         pu = self.state.get("pause_until")
@@ -155,6 +159,8 @@ class App:
 
         acts, evs = self.sched.tick(now, idle, locked, self.ctx)
         self._handle(evs, acts)
+        if self.ctx_at == now:  # just looked at what's in front
+            self._watch_apps(now, idle, locked)
 
         if now - self._last_debug >= 10:
             self._last_debug = now
@@ -187,6 +193,42 @@ class App:
                 self.play_posture(scheduled=True)
             elif a.kind == "state":
                 self.tray.refresh()
+
+    # -------------------------------------------------------------- new apps
+    def _watch_apps(self, now: float, idle: float, locked: bool) -> None:
+        d = self.ctx.details
+        exe = d.get("fg_process") or ""
+        if not self.cfg.ask_new_apps or d.get("fg_own"):
+            exe = ""
+        # Full screen counts as a game already (unless that's switched off), and a call is no time for questions.
+        ok = (self.ctx.kind != "call" and not self.ctx.exclusive_fullscreen and not d.get("fg_fullscreen")
+              and not locked and idle < 20 and self.sched.phase not in (BREAK, WARNING, PAUSED)
+              and not self._floating_busy() and (self.app_prompt is None or self.app_prompt.closed))
+        if self.apps.feed(now, exe, d.get("fg_path") or "", self.cfg.game_processes + self.cfg.ignore_processes, ok):
+            try:
+                self.app_prompt = AppPrompt(self.root, exe, lambda a, e=exe: self._app_answered(e, a))
+            except Exception:
+                log.exception("could not ask about %s", exe)
+
+    def _app_answered(self, exe: str, game: Optional[bool]) -> None:
+        log.info("%s: %s", exe, {True: "a game", False: "not a game", None: "no answer"}[game])
+        self.apps.answered(exe, game)
+        self._save_apps()
+        if game:
+            games = self.cfg.game_processes + [exe]
+            self.apply_config(Config.from_dict({**self.cfg.to_dict(), "game_processes": games}))
+            if self.settings is not None:  # its Save would otherwise bring the old list back
+                self.settings.add_line("game_processes", exe)
+            self._info_toast("Added to your games", f"{exe} gets the corner nudge from now on. "
+                             "The list is in Settings, Games & calls.", 6)
+
+    def ask_all_apps_again(self) -> None:
+        self.apps.forget()
+        self._save_apps()
+
+    def _save_apps(self) -> None:
+        self.state["apps"] = self.apps.to_dict()
+        save_state(self.paths.state, self.state)
 
     # --------------------------------------------------------- notifications
     def _show_toast(self, **kw) -> None:
@@ -307,6 +349,8 @@ class App:
 
     def _start_break(self) -> None:
         self._close_toast()
+        if self.app_prompt is not None:
+            self.app_prompt.close()
         self._close_countdown(fade=False)
         for o in (self.sit, self.posture):
             if o is not None:

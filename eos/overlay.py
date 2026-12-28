@@ -1,7 +1,7 @@
 """The full-screen break screen: one window per monitor over a blurred screenshot.
 
 Safety layers (any one of them gets you out):
-  * hold Esc for 3 s (polled with GetAsyncKeyState, works even without focus)
+  * press Esc 3 times quickly (polled with GetAsyncKeyState, works even without focus)
   * automatic dismissal at break length + 60 s
   * any error while building or running it destroys every window
   * the watchdog thread kills and restarts the app if the UI thread hangs
@@ -24,11 +24,33 @@ from .ui_common import (TEXT, TEXT_DIM, TEXT_FAINT, TEXT_MUTED, PillRenderer, ac
 
 log = logging.getLogger(__name__)
 
-ESC_HOLD_S = 3.0
+ESC_TAPS = 3
+ESC_GAP_S = 0.6       # longest pause between two presses
+ESC_POLL_MS = 15      # a quick press lasts 40 ms or more
 SKIP_HOLD_S = 3.0
 FADE_MS = 350
-FOOT = "Hold Esc for 3 seconds to close"
+FOOT = "Press Esc 3 times quickly to close"
 BG_HEX = "#10141b"
+
+
+class TapCounter:
+    """Counts quick presses of a key. Holding it down is one press, however long."""
+
+    def __init__(self, taps: int = ESC_TAPS, gap_s: float = ESC_GAP_S, down: bool = False):
+        self.taps, self.gap_s, self.down = taps, gap_s, down
+        self.count = 0
+        self.last = float("-inf")
+
+    def feed(self, down: bool, now: float) -> bool:
+        """Call often with the key's state. True once the last press of the series starts."""
+        if now - self.last > self.gap_s:
+            self.count = 0
+        pressed = down and not self.down
+        self.down = down
+        if pressed and now - self.last > 0.05:  # faster than that is the same press reported twice
+            self.count += 1
+            self.last = now
+        return self.count >= self.taps
 
 
 def grab_screenshot() -> Optional[Image.Image]:
@@ -231,8 +253,9 @@ class BreakOverlay:
         self.completing = False
         self.hold_view: Optional[_View] = None
         self.hold_since = 0.0
-        self.esc_since: Optional[float] = None
         self._tk_esc = False
+        self.esc = TapCounter(down=winapi.key_down(winapi.VK_ESCAPE))
+        self._esc_job = None
         self._n = 0
 
         title, detail = split_prompt(prompt)
@@ -264,6 +287,7 @@ class BreakOverlay:
         self._fade(0.0, 1.0)
         self._after(100, self._tick)
         self._after(1500, self._guard)
+        self._poll_esc()
         self._after(int((self.break_s + 60) * 1000), lambda: self._failsafe("timeout"))
 
     # ---------------------------------------------------------------- plumbing
@@ -301,21 +325,6 @@ class BreakOverlay:
     def _tick(self) -> None:
         now = time.monotonic()
         remaining = self.break_s - (now - self.t0)
-
-        if winapi.key_down(winapi.VK_ESCAPE) or self._tk_esc:
-            if self.esc_since is None:
-                self.esc_since = now
-            left = ESC_HOLD_S - (now - self.esc_since)
-            if left <= 0:
-                log.info("closed with Esc")
-                self.finish("escaped", fade=False)
-                return
-            for v in self.views:
-                v.set_foot(f"Keep holding Esc… {int(left) + 1}")
-        elif self.esc_since is not None:
-            self.esc_since = None
-            for v in self.views:
-                v.set_foot(FOOT)
 
         if self.hold_view is not None:
             p = (now - self.hold_since) / SKIP_HOLD_S
@@ -371,7 +380,34 @@ class BreakOverlay:
 
     # ------------------------------------------------------------ user input
     def tk_esc(self, down: bool) -> None:
+        """Key events from our own window: they catch presses too short for the polling."""
         self._tk_esc = down
+        self._feed_esc(down)
+
+    def _poll_esc(self) -> None:
+        if self.closing:
+            return
+        try:
+            down = winapi.key_down(winapi.VK_ESCAPE)
+            if winapi.IS_WINDOWS and not down:
+                self._tk_esc = False  # its release may have gone to another window
+            self._feed_esc(down or self._tk_esc)
+        except Exception:
+            log.exception("Esc check failed")
+        if not self.closing:
+            self._esc_job = self.root.after(ESC_POLL_MS, self._poll_esc)
+
+    def _feed_esc(self, down: bool) -> None:
+        if self.closing:
+            return
+        if self.esc.feed(down, time.monotonic()):
+            log.info("closed with Esc")
+            self.finish("escaped", fade=False)
+            return
+        left = self.esc.taps - self.esc.count
+        text = FOOT if not self.esc.count else f"Press Esc {left} more time{'s' if left > 1 else ''} to close"
+        for v in self.views:
+            v.set_foot(text)
 
     def hold_start(self, view: _View) -> None:
         if self.completing or self.closing:
@@ -404,6 +440,8 @@ class BreakOverlay:
             except Exception:
                 pass
         self.jobs.clear()
+        if self._esc_job is not None:
+            self.root.after_cancel(self._esc_job)
         log.info("break screen closing: %s", result)
 
         def teardown():

@@ -6,21 +6,22 @@ A break reminder for Windows that gets you out of the chair on a schedule you se
 
 * A calm, blurred **full-screen break** on every monitor, with rotating prompts you can edit.
 * **Never in the way:** it won't cover a game, a call or a screen share. You get a small corner nudge instead,
-  and the real break follows when the game or call ends.
+  and the real break follows when the game or call ends. When you open an app it hasn't seen, Eos asks once
+  whether it's a game.
 * **Cursor nudges:** a countdown that follows your pointer before each break, and a "20 min since you stood"
   note after long stretches of sitting. Shake the mouse to send one away with a little poof.
 * **Posture reminder:** every 15 minutes a glowing orb rises on screen as a cue to sit tall.
 * **Standing desk?** Press Ctrl+Alt+S (or use the tray, or **I'll stand** on the break screen) when you stand up to work. Eos stops counting that as
   sitting, keeps the posture reminders going, and nudges you to change position after 45 minutes.
 * **Smart about real breaks:** if you leave your desk, lock the PC or it goes to sleep, that counts and the timer restarts.
-* **Can't trap you:** hold Esc for 3 seconds to close any break, and a break always closes itself.
+* **Can't trap you:** press Esc 3 times quickly to close any break, and a break always closes itself.
 
 Everything is optional and adjustable in a settings window. Settings apply immediately, no restart.
 
 ## What it looks like
 
 **Break screen.** A calm, blurred screen on every monitor, with a countdown ring and a prompt you can edit.
-Snooze it (up to twice), choose **I'll stand** to keep working on your feet, or hold the Skip button for 3 seconds; hold Esc for 3 seconds to close it at any time.
+Snooze it (up to twice), choose **I'll stand** to keep working on your feet, or hold the Skip button for 3 seconds; press Esc 3 times quickly to close it at any time.
 
 <p align="center"><img src="docs/break-screen.png" width="760" alt="The Eos break screen: a countdown ring, a prompt and Snooze and Hold to skip buttons over a blurred desktop"></p>
 
@@ -147,13 +148,15 @@ If you move the folder, start Eos once by hand and it updates the path. If it st
 
 ## 6. Safety: it can't trap you
 
-* **Hold Esc for 3 seconds** closes any break screen (logged as skipped).
+* **Pressing Esc 3 times quickly** closes any break screen (logged as skipped).
 * The break screen **closes itself** at break length + 60 s, no matter what.
 * If anything goes wrong while drawing it, it's destroyed and you get a toast instead.
 * A **watchdog thread** restarts Eos if the UI ever freezes (at most 3 times in a row). Windows removes a
-  dead process's windows instantly, so no overlay can survive a crash.
+  dead process's windows instantly, so no overlay can survive a crash. If a break screen ever hangs, holding Esc for
+  6 seconds does the same.
 * If a **call starts during a break** (the mic or camera switches on), the break steps aside.
 * Cursor nudges, the posture arrow and toasts are click-through and never take focus, so they're safe while you type.
+* The "Is it a game?" question has buttons, so it can be clicked, but it never takes the keyboard either.
 
 ## 7. How it decides
 
@@ -161,6 +164,7 @@ If you move the folder, start Eos once by hand and it updates the path. If it st
 |---|---|
 | Normal use, 35 min of sitting | 30 s countdown next to the cursor + chime, then the break screen |
 | Gaming (full-screen/borderless window, or listed .exe) | corner nudge + chime only, repeated every 10 min; break screen once you've been out of the game for 10 s |
+| An app Eos hasn't seen is in front for 8 s | "Is it a game?" near the top right for 20 s. Yes adds its .exe to the game list; No is remembered; no answer three times counts as No. Windows' own tools and common apps are left out |
 | True exclusive full screen | chime only (a window could minimise the game) |
 | Call (mic/camera in use, call window title, listed process) | corner nudge (or silent, if "Pause" is chosen) |
 | Away from mouse and keyboard ≥ 3 min, PC locked, or asleep | counts as a natural break; full timer restarts when you're back |
@@ -185,7 +189,7 @@ Everything lives in `%APPDATA%\Eos\` (Settings → General → Open data folder)
 * `breaks.csv`: optional (Settings → General). Columns: `timestamp, event, duration_s, sat_for_s, detail`.
   Events: `break_taken`, `break_skipped`, `break_snoozed`, `idle_reset` (natural break), `soft_nudge`,
   `break_interrupted`, `stand_start`, `stand_end` (its duration is the time you stood), `stand_cancelled` (mis-press).
-* `state.json`: remembers a pause across restarts.
+* `state.json`: remembers a pause across restarts, and the names of apps you said aren't games.
 
 Apart from the optional start-with-Windows entry, Eos keeps nothing outside this folder, and it never uses the network.
 
@@ -224,6 +228,8 @@ eos/
   core.py              the decision logic as a pure state machine (unit-tested)
   detect.py            game / call detection
   hotkey.py            the global hotkey for standing mode
+  newapps.py           decides when to ask about an app Eos hasn't seen
+  prompt.py            the "Is it a game?" question
   winapi.py            all Win32 calls (ctypes), each fails safe
   overlay.py           full-screen break screen
   nudges.py            cursor nudges, shake detection, poof

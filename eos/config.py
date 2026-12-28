@@ -102,6 +102,7 @@ class Config:
     game_mode: str = "soft"          # "soft" = corner nudge, "off" = silent while gaming
     fullscreen_is_game: bool = True
     game_processes: list = field(default_factory=lambda: list(DEFAULT_GAMES))
+    ask_new_apps: bool = True        # ask once whether an app Eos hasn't seen is a game
     call_mode: str = "soft"          # "soft" = corner nudge, "pause" = silent during calls
     detect_mic_camera: bool = True
     call_window_titles: list = field(default_factory=lambda: list(DEFAULT_CALL_TITLES))

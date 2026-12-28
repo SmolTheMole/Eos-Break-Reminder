@@ -434,6 +434,108 @@ class TestHotkey(unittest.TestCase):
         self.assertEqual(Config().stand_minutes, 45)
 
 
+class TestEscTaps(unittest.TestCase):
+    def presses(self, times, hold=0.05, until=None):
+        """Poll every 15 ms while the key goes down at the given times; returns when it triggered."""
+        from eos.overlay import TapCounter
+        tc = TapCounter()
+        for i in range(int((until or times[-1] + 1) / 0.015)):
+            t = i * 0.015
+            if tc.feed(any(p <= t < p + hold for p in times), t):
+                return t
+        return None
+
+    def test_three_quick_presses(self):
+        self.assertAlmostEqual(self.presses([0.1, 0.3, 0.5]), 0.5, delta=0.02)
+        self.assertIsNotNone(self.presses([0.1, 0.22, 0.34]))
+
+    def test_not_two_slow_or_held(self):
+        self.assertIsNone(self.presses([0.1, 0.3]))
+        self.assertIsNone(self.presses([0.1, 0.9, 1.7]))
+        self.assertIsNone(self.presses([0.1], hold=8, until=9))
+
+    def test_same_press_reported_twice_counts_once(self):
+        from eos.overlay import TapCounter
+        tc = TapCounter()
+        for t in (0.0, 0.2):
+            for dt, down in ((0, True), (0.02, False), (0.03, True), (0.04, False)):
+                self.assertFalse(tc.feed(down, t + dt))
+        self.assertEqual(tc.count, 2)
+
+    def test_held_from_before_the_break_is_not_a_press(self):
+        from eos.overlay import TapCounter
+        tc = TapCounter(down=True)
+        tc.feed(True, 1.0)
+        self.assertEqual(tc.count, 0)
+
+
+class TestWatchdogEsc(unittest.TestCase):
+    def check(self, silent_s):
+        from unittest import mock
+        from eos.watchdog import Watchdog
+        wd = Watchdog(None)
+        wd._die = mock.Mock()
+        wd.overlay_open(2000)
+        with mock.patch("eos.watchdog.winapi.key_down", return_value=True):
+            for t in range(1000, 1010):
+                wd.beat(t - silent_s)
+                wd._check(t)
+        return wd._die.called
+
+    def test_holding_esc_only_restarts_a_frozen_app(self):
+        self.assertFalse(self.check(silent_s=1))
+        self.assertTrue(self.check(silent_s=10))
+
+
+class TestNewApps(unittest.TestCase):
+    LOL = ("LeagueClientUx.exe", "C:\\Riot Games\\League of Legends\\LeagueClientUx.exe")
+
+    def front(self, w, app, start=0, seconds=12, skip=(), ok=True):
+        return [t for t in range(start, start + seconds, 2) if w.feed(t, app[0], app[1], skip, ok)]
+
+    def test_asks_once_after_a_few_seconds(self):
+        from eos.newapps import AppWatch
+        w = AppWatch()
+        self.assertEqual(self.front(w, self.LOL, seconds=300), [8])
+        w = AppWatch()
+        self.front(w, self.LOL, seconds=6)
+        self.front(w, ("chrome.exe", "C:\\x\\chrome.exe"), start=6)
+        self.assertEqual(self.front(w, self.LOL, start=20, seconds=6), [])
+
+    def test_leaves_known_apps_alone(self):
+        from eos.newapps import AppWatch
+        for app, skip in ((("chrome.exe", "C:\\x\\chrome.exe"), ()), (("", ""), ()),
+                          (("Taskmgr.exe", "C:\\Windows\\System32\\Taskmgr.exe"), ()),
+                          (self.LOL, ["leagueclientux.exe"]), (self.LOL, ["LeagueClientUx"])):
+            self.assertEqual(self.front(AppWatch(), app, skip=skip), [], app)
+        self.assertEqual(self.front(AppWatch(), self.LOL, ok=False), [])
+
+    def test_answers_are_remembered(self):
+        from eos.newapps import AppWatch
+        w = AppWatch()
+        w.answered(self.LOL[0], False)
+        w = AppWatch(w.to_dict())
+        self.assertEqual(self.front(w, self.LOL), [])
+        w.forget()
+        self.assertEqual(self.front(w, self.LOL, start=20), [20])  # in front long enough already
+
+    def test_no_answer_three_times_means_no(self):
+        from eos.newapps import AppWatch
+        saved = None
+        for expected in ([8], [8], [8], []):
+            w = AppWatch(saved)            # each run of Eos may ask once
+            self.assertEqual(self.front(w, self.LOL), expected)
+            if expected:
+                w.answered(self.LOL[0], None)
+            saved = w.to_dict()
+
+    def test_not_two_questions_in_a_row_and_bad_state(self):
+        from eos.newapps import AppWatch
+        w = AppWatch({"not_games": 5, "asked": ["x"]})
+        self.assertEqual(self.front(w, self.LOL), [8])
+        self.assertEqual(self.front(w, ("other.exe", "D:\\other.exe"), start=20, seconds=80), [68])
+
+
 class TestConfig(unittest.TestCase):
     def test_bad_values_fall_back(self):
         cfg = Config.from_dict({"work_minutes": "abc", "break_seconds": 99999, "game_mode": "nope",
