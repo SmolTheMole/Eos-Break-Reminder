@@ -182,6 +182,8 @@ class Config:
             cfg = cls.from_dict(TEST_OVERRIDES) if test else cls()
             cfg.save(path)
             return cfg
+        if test:  # a test folder from an older version: new settings still get their fast test value
+            data = {**TEST_OVERRIDES, **data}
         return cls.from_dict(data)
 
     def save(self, path: Path) -> None:

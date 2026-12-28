@@ -376,6 +376,27 @@ class TestStanding(unittest.TestCase):
         self.assertEqual(sim.s.start_standing(sim.t), ([], []))
         self.assertEqual(sim.s.on_break_end("completed", sim.t + 90)[0].sat_for_s, 0)
 
+    def test_button_on_the_break_screen(self):
+        sim = Sim().run(35 * self.MIN)
+        self.assertEqual(sim.s.phase, BREAK)
+        evs = sim.s.on_break_end("standing", sim.t + 3)
+        self.assertEqual([(e.kind, e.sat_for_s) for e in evs], [("stand_start", 35 * 60)])
+        self.assertEqual(sim.s.phase, STANDING)
+        sim.log.clear()
+        sim.run(44 * self.MIN)
+        self.assertIsNone(sim.first("break"))
+        sim.run(65)
+        self.assertEqual(sim.count("stand_over"), 1)
+
+    def test_button_then_mispress_brings_the_break_back(self):
+        sim = Sim().run(35 * self.MIN)
+        sim.s.on_break_end("standing", sim.t)
+        sim.run(10)
+        sim.s.stop_standing(sim.t)
+        sim.log.clear()
+        sim.run(35)
+        self.assertEqual((sim.count("warn"), sim.count("break")), (1, 1))
+
     def test_new_length_applies_right_away(self):
         sim = Sim()
         self.stand(sim)
@@ -422,6 +443,17 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.game_mode, "soft")
         self.assertEqual(cfg.prompts, ["a", "b"])
         self.assertFalse(cfg.chime_enabled)
+
+    def test_old_test_folder_gets_fast_values_for_new_settings(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "settings.json"
+            p.write_text(json.dumps({"work_minutes": 3.0}))
+            cfg = Config.load(p, test=True)
+            self.assertEqual((cfg.work_minutes, cfg.stand_minutes), (3.0, 2.0))
+            self.assertEqual(Config.load(p).stand_minutes, 45)
 
     def test_timing_from_config(self):
         t = Timing.from_config(Config(warning_enabled=False))
