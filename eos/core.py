@@ -12,6 +12,8 @@ Phases
   deferred  break is due but you're gaming / in a call: soft nudges only,
             the real break follows once that ends
   paused    paused from the tray
+  standing  you said you're standing (tray or hotkey): the sitting clock is off and
+            a standing clock runs instead. It always ends by itself.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ from typing import List, Optional, Tuple
 log = logging.getLogger(__name__)
 
 WORKING, WARNING, BREAK, DEFERRED, PAUSED = "working", "warning", "break", "deferred", "paused"
+STANDING = "standing"
 
 
 @dataclass
@@ -62,7 +65,9 @@ class Timing:
     leave_deferred_after_s: float = 10  # context must be normal this long before the postponed break starts
     sit_nudge_s: float = 20 * 60   # first "X min since you stood" nudge (0 = off)
     sit_repeat_s: float = 10 * 60  # ...then again every
-    posture_s: float = 15 * 60     # posture arrow interval (0 = off)
+    posture_s: float = 15 * 60     # posture arrow interval (0 = off), sitting or standing
+    stand_s: float = 45 * 60       # standing mode ends itself (with a nudge) after this long
+    stand_undo_s: float = 60       # switched off again within this: a mis-press, the sitting clock carries on
 
     @classmethod
     def from_config(cls, cfg) -> "Timing":
@@ -83,19 +88,22 @@ class Timing:
             sit_nudge_s=cfg.sit_nudge_minutes * 60 if cfg.sit_nudge_enabled else 0,
             sit_repeat_s=cfg.sit_nudge_repeat_minutes * 60,
             posture_s=cfg.posture_minutes * 60 if cfg.posture_enabled else 0,
+            stand_s=cfg.stand_minutes * 60,
         )
 
 
 @dataclass
 class Action:
     kind: str                 # warn | cancel_warn | break | nudge | state | sit_nudge | posture
+    #                           | stand_nudge (still standing) | stand_over (standing time is up)
     seconds: float = 0.0
     ctx: Optional[Context] = None
 
 
 @dataclass
 class Event:
-    kind: str                 # break_taken | break_skipped | break_snoozed | idle_reset | soft_nudge | ...
+    kind: str                 # break_taken | break_skipped | break_snoozed | idle_reset | soft_nudge
+    #                           | stand_start | stand_end | ...
     duration_s: float = 0.0
     sat_for_s: float = 0.0
     detail: str = ""
@@ -133,17 +141,25 @@ class Scheduler:
         self.normal_since: Optional[float] = None
         self.next_sit_at = timing.sit_nudge_s          # in seconds of sitting
         self.next_posture = now + timing.posture_s     # absolute time
+        self.stand_start = now
+        self._before_stand: Optional[dict] = None      # the sitting clock, in case standing was a mis-press
+        self._pending: List[Event] = []                # events from commands, handed out on the next tick
 
     # ------------------------------------------------------------ queries
     @property
     def snoozes_left(self) -> int:
         return max(0, self.t.max_snoozes - self.snoozes_used)
 
+    @property
+    def stand_due(self) -> float:
+        return self.stand_start + self.t.stand_s
+
     def seconds_until_due(self, now: float) -> float:
-        return self.due_at - now
+        """Until the next break, or until standing time is up."""
+        return (self.stand_due if self.phase == STANDING else self.due_at) - now
 
     def sit_seconds(self, now: float) -> float:
-        if self.away or self.phase in (BREAK, PAUSED):
+        if self.away or self.phase in (BREAK, PAUSED, STANDING):
             return 0.0
         return max(0.0, now - self.sit_start)
 
@@ -156,6 +172,8 @@ class Scheduler:
             return "On a break"
         if self.phase == DEFERRED:
             return f"Break overdue ({self.defer_reason})"
+        if self.phase == STANDING:
+            return f"Standing, {fmt_duration(self.stand_due - now)} left"
         if self.away:
             return "Away, timer reset"
         rem = self.due_at - now
@@ -166,7 +184,8 @@ class Scheduler:
     # -------------------------------------------------------------- tick
     def tick(self, now: float, idle_s: float, locked: bool, ctx: Context) -> Result:
         acts: List[Action] = []
-        evs: List[Event] = []
+        evs: List[Event] = self._pending
+        self._pending = []
         gap = now - self.last_tick
         self.last_tick = now
         slept = gap > self.t.sleep_gap_s
@@ -201,7 +220,8 @@ class Scheduler:
             return acts, evs
 
         # ---- natural breaks (being away from the PC) ----
-        pending = self.phase in (WARNING, DEFERRED) or now >= self.due_at - self.t.away_window_s
+        pending = self.phase != STANDING and (
+            self.phase in (WARNING, DEFERRED) or now >= self.due_at - self.t.away_window_s)
         need = self.t.idle_threshold_s
         if pending and ctx.kind != "game":
             need = min(need, self.t.break_s)
@@ -209,6 +229,9 @@ class Scheduler:
             if not self.away:
                 self.away = True
                 sat = max(0.0, (now - idle) - self.sit_start)
+                if self.phase == STANDING:
+                    evs.append(self._stand_event(now - idle, why))
+                    sat = 0.0
                 detail = why + (" (break was due)" if pending else "")
                 evs.append(Event("idle_reset", idle, sat, detail))
                 log.info("natural break detected (%s, %.0f s): timer reset", detail, idle)
@@ -236,6 +259,10 @@ class Scheduler:
             self._tick_deferred(now, idle, ctx, acts, evs)
             return acts, evs
 
+        if self.phase == STANDING:
+            self._tick_standing(now, idle, ctx, acts, evs)
+            return acts, evs
+
         if self.phase == WARNING and not ctx.normal:
             log.info("warning cancelled, context is now %s", ctx.describe())
             acts.append(Action("cancel_warn"))
@@ -252,16 +279,16 @@ class Scheduler:
         return acts, evs
 
     def _ambient(self, now, idle, ctx, acts) -> None:
-        """Sitting-time nudges and posture reminders: only while you're working normally."""
-        if self.phase != WORKING or self.away or not ctx.normal or idle >= self.t.idle_hold_s:
+        """Time notes and posture reminders: only during normal work, sitting or standing."""
+        if self.phase not in (WORKING, STANDING) or self.away or not ctx.normal or idle >= self.t.idle_hold_s:
             return
-        if self.due_at - now <= self.t.warn_s + 20:
-            return  # the break heads-up is about to start; don't pile on
-        sat = now - self.sit_start
+        if self.seconds_until_due(now) <= self.t.warn_s + 20:
+            return  # the break heads-up (or the end of standing) is about to come; don't pile on
+        spent = now - self._stretch_start()
         fired = False
-        if self.t.sit_nudge_s > 0 and sat >= self.next_sit_at:
-            acts.append(Action("sit_nudge", seconds=sat))
-            self.next_sit_at = sat + max(30.0, self.t.sit_repeat_s)
+        if self.t.sit_nudge_s > 0 and spent >= self.next_sit_at:
+            acts.append(Action("stand_nudge" if self.phase == STANDING else "sit_nudge", seconds=spent))
+            self.next_sit_at = spent + max(30.0, self.t.sit_repeat_s)
             fired = True
         if self.t.posture_s > 0 and now >= self.next_posture:
             if fired:
@@ -269,6 +296,68 @@ class Scheduler:
             else:
                 acts.append(Action("posture"))
                 self.next_posture = now + self.t.posture_s
+
+    def _stretch_start(self) -> float:
+        """When the current sitting or standing stretch began."""
+        return self.stand_start if self.phase == STANDING else self.sit_start
+
+    # ---------------------------------------------------------- standing
+    def _tick_standing(self, now, idle, ctx, acts, evs) -> None:
+        if now < self.stand_due:
+            self._ambient(now, idle, ctx, acts)
+            return
+        if idle >= self.t.idle_hold_s:
+            return  # you wouldn't see the nudge; wait until you're back (or it becomes a natural break)
+        stood = now - self.stand_start
+        evs.append(self._stand_event(now, "time is up"))
+        if ctx.normal or self._mode_for(ctx) == "soft":
+            acts.append(Action("stand_over", seconds=stood, ctx=ctx))
+        self._reset(now)
+        acts.append(Action("state"))
+        log.info("standing time is up after %s; back to the sitting timer", fmt_duration(stood))
+
+    def _stand_event(self, end: float, why: str) -> Event:
+        return Event("stand_end", max(0.0, end - self.stand_start), 0.0, why)
+
+    def start_standing(self, now: float, how: str = "") -> Result:
+        """You stood up and carry on working. Not possible while the break screen is up."""
+        if self.phase in (BREAK, STANDING):
+            return [], []
+        acts: List[Action] = []
+        if self.phase == WARNING:
+            acts.append(Action("cancel_warn"))
+        sat = self.sit_seconds(now)
+        before = None if self.phase == PAUSED or self.away else dict(
+            sit_start=self.sit_start, due_at=self.due_at, snoozes_used=self.snoozes_used,
+            next_sit_at=self.next_sit_at, next_posture=self.next_posture)
+        self._reset(now)
+        self._before_stand = before
+        self.pause_until = None
+        self.away = False
+        self.phase = STANDING
+        self.stand_start = now
+        acts.append(Action("state"))
+        return acts, [Event("stand_start", 0.0, sat, how)]
+
+    def stop_standing(self, now: float, how: str = "") -> Result:
+        """You sat down again: a full sitting timer starts, unless standing was only a mis-press."""
+        if self.phase != STANDING:
+            return [], []
+        ev = self._stand_event(now, how)
+        before = self._before_stand
+        self._reset(now)
+        if before and ev.duration_s < self.t.stand_undo_s:
+            ev.kind = "stand_cancelled"
+            for name, value in before.items():
+                setattr(self, name, value)
+            log.info("standing mode was on for only %.0f s: the sitting timer carries on", ev.duration_s)
+        return [Action("state")], [ev]
+
+    def _leave_standing(self, now: float, why: str) -> None:
+        """Another command takes over; the event goes out with the next tick."""
+        if self.phase == STANDING:
+            self._pending.append(self._stand_event(now, why))
+            self._reset(now)
 
     def _due(self, now, idle, ctx, acts, evs) -> None:
         if idle >= self.t.idle_hold_s:
@@ -341,6 +430,7 @@ class Scheduler:
         self.defer_reason = ""
         self.next_sit_at = self.t.sit_nudge_s
         self.next_posture = now + self.t.posture_s
+        self._before_stand = None
 
     # ------------------------------------------------------ user commands
     def on_break_end(self, result: str, now: float) -> List[Event]:
@@ -381,6 +471,7 @@ class Scheduler:
         if self.phase == BREAK:
             return []
         acts: List[Action] = []
+        self._leave_standing(now, "break now")
         if self.phase == WARNING:
             acts.append(Action("cancel_warn"))
         self.pause_until = None
@@ -390,6 +481,7 @@ class Scheduler:
 
     def pause(self, until: float, now: float) -> List[Action]:
         acts: List[Action] = []
+        self._leave_standing(now, "paused")
         if self.phase == WARNING:
             acts.append(Action("cancel_warn"))
         self.pause_until = until
@@ -408,13 +500,13 @@ class Scheduler:
         """The UI couldn't show a sit/posture nudge right now (something else was on screen): try again soon."""
         if kind == "posture":
             self.next_posture = now + delay
-        elif kind == "sit_nudge":
-            self.next_sit_at = (now - self.sit_start) + delay
+        elif kind in ("sit_nudge", "stand_nudge"):
+            self.next_sit_at = (now - self._stretch_start()) + delay
 
     def update_timing(self, timing: Timing, now: float) -> None:
         self.t = timing
-        sat = now - self.sit_start
-        self.next_sit_at = timing.sit_nudge_s if sat < timing.sit_nudge_s else sat + timing.sit_repeat_s
+        spent = now - self._stretch_start()
+        self.next_sit_at = timing.sit_nudge_s if spent < timing.sit_nudge_s else spent + timing.sit_repeat_s
         self.next_posture = min(self.next_posture, now + timing.posture_s)
         if self.phase in (WORKING, WARNING) and self.snoozes_used == 0 and not self.away:
             self.due_at = max(self.sit_start + timing.work_s, now + timing.warn_s + 5)

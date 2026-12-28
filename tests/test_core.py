@@ -6,8 +6,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from eos.config import Config  # noqa: E402
-from eos.core import (BREAK, DEFERRED, PAUSED, WARNING, WORKING, Context, Scheduler,  # noqa: E402
-                          Timing)
+from eos.core import (BREAK, DEFERRED, PAUSED, STANDING, WARNING, WORKING, Context, Scheduler,  # noqa: E402
+                      Timing)
 
 NORMAL = Context()
 GAME = Context("game", "full screen game.exe")
@@ -263,6 +263,154 @@ class TestPause(unittest.TestCase):
         acts = sim.s.force_break(sim.t)
         self.assertIn("break", [a.kind for a in acts])
         self.assertIsNone(sim.s.pause_until)
+
+
+class TestStanding(unittest.TestCase):
+    MIN = 60
+
+    def stand(self, sim):
+        acts, evs = sim.s.start_standing(sim.t, "test")
+        sim.log.append((sim.t - T0, [a.kind for a in acts], [e.kind for e in evs]))
+        return acts, evs
+
+    def test_ends_itself_with_a_nudge_then_sitting_timer_runs(self):
+        sim = Sim().run(20 * self.MIN)
+        _, evs = self.stand(sim)
+        self.assertEqual((evs[0].kind, evs[0].sat_for_s), ("stand_start", 20 * 60))
+        sim.run(45 * self.MIN + 1)
+        self.assertEqual(sim.first("stand_over"), (20 + 45) * 60)
+        self.assertEqual(sim.count("stand_end"), 1)
+        self.assertEqual(sim.s.phase, WORKING)
+        self.assertIsNone(sim.first("break"))
+        sim.run(35 * self.MIN)
+        self.assertEqual(sim.first("break"), (20 + 45 + 35) * 60)
+
+    def test_posture_and_time_notes_continue(self):
+        sim = Sim()
+        self.stand(sim)
+        sim.run(45 * self.MIN)
+        self.assertEqual([t for t, a, _ in sim.log if "posture" in a], [15 * 60, 30 * 60 + 20])
+        self.assertEqual([t for t, a, _ in sim.log if "stand_nudge" in a], [20 * 60, 30 * 60, 40 * 60])
+        self.assertIsNone(sim.first("sit_nudge"))
+
+    def test_standing_is_not_sitting(self):
+        sim = Sim().run(10 * self.MIN)
+        self.stand(sim)
+        sim.run(10 * self.MIN)
+        self.assertEqual(sim.s.sit_seconds(sim.t), 0)
+        self.assertEqual(sim.s.status(sim.t), "Standing, 35 min left")
+
+    def test_sitting_down_starts_a_full_timer(self):
+        sim = Sim().run(30 * self.MIN)
+        self.stand(sim)
+        sim.run(10 * self.MIN)
+        _, evs = sim.s.stop_standing(sim.t, "hotkey")
+        self.assertEqual((evs[0].kind, evs[0].duration_s), ("stand_end", 600))
+        self.assertAlmostEqual(sim.s.seconds_until_due(sim.t), 35 * 60)
+
+    def test_mispress_does_not_wipe_sitting_time(self):
+        sim = Sim().run(30 * self.MIN)
+        self.stand(sim)
+        sim.run(5)
+        _, evs = sim.s.stop_standing(sim.t)
+        self.assertEqual(evs[0].kind, "stand_cancelled")
+        sim.run(5 * self.MIN)
+        self.assertEqual(sim.first("break"), 35 * 60)
+
+    def test_during_warning_and_overdue(self):
+        sim = Sim().run(35 * self.MIN - 10)
+        self.assertEqual(sim.s.phase, WARNING)
+        acts, _ = self.stand(sim)
+        self.assertIn("cancel_warn", [a.kind for a in acts])
+        sim.run(5 * self.MIN)
+        self.assertEqual(sim.s.phase, STANDING)
+        sim = Sim().run(40 * self.MIN, ctx=lambda t: GAME)
+        self.assertEqual(sim.s.phase, DEFERRED)
+        self.stand(sim)
+        sim.run(5)
+        sim.s.stop_standing(sim.t)      # mis-press while overdue: still overdue
+        sim.run(5, ctx=lambda t: GAME)
+        self.assertEqual(sim.s.phase, DEFERRED)
+
+    def test_natural_break_and_lock_end_it(self):
+        for kw in ({"idle": lambda t: t - T0 - 600}, {"locked": lambda t: True}):
+            sim = Sim()
+            self.stand(sim)
+            sim.run(10 * self.MIN).run(4 * self.MIN, **kw)
+            self.assertEqual((sim.count("stand_end"), sim.count("idle_reset")), (1, 1))
+            self.assertIsNone(sim.first("stand_over"))
+            self.assertEqual(sim.s.phase, WORKING)
+
+    def test_time_up_waits_until_you_look(self):
+        sim = Sim()
+        self.stand(sim)
+        sim.run(44 * self.MIN)
+        start = sim.t
+        sim.run(100, idle=lambda t: t - start)
+        self.assertIsNone(sim.first("stand_over"))
+        sim.run(2)
+        self.assertEqual(sim.count("stand_over"), 1)
+
+    def test_games_and_calls_follow_their_modes(self):
+        for ctx, timing, expected in ((GAME, {}, 1), (GAME, {"game_mode": "off"}, 0),
+                                      (CALL, {}, 1), (CALL, {"call_mode": "pause"}, 0)):
+            sim = Sim(**timing)
+            self.stand(sim)
+            sim.run(46 * self.MIN, ctx=lambda t: ctx)
+            self.assertEqual(sim.count("stand_over"), expected)
+            self.assertEqual(sim.count("posture") + sim.count("stand_nudge"), 0)
+            self.assertEqual(sim.s.phase, WORKING)
+
+    def test_with_pause_and_break(self):
+        sim = Sim()
+        self.stand(sim)
+        sim.run(5 * self.MIN)
+        sim.s.pause(sim.t + 3600, sim.t)
+        sim.run(2)
+        self.assertEqual((sim.s.phase, sim.count("stand_end")), (PAUSED, 1))
+        self.stand(sim)                 # pressing the hotkey while paused ends the pause
+        self.assertEqual(sim.s.phase, STANDING)
+        self.assertIsNone(sim.s.pause_until)
+        sim.s.force_break(sim.t)
+        self.assertEqual(sim.s.phase, BREAK)
+        self.assertEqual(sim.s.start_standing(sim.t), ([], []))
+        self.assertEqual(sim.s.on_break_end("completed", sim.t + 90)[0].sat_for_s, 0)
+
+    def test_new_length_applies_right_away(self):
+        sim = Sim()
+        self.stand(sim)
+        sim.run(10 * self.MIN)
+        sim.s.update_timing(Timing(stand_s=20 * 60), sim.t)
+        self.assertAlmostEqual(sim.s.seconds_until_due(sim.t), 10 * 60)
+
+    def test_stats_count_standing_apart(self):
+        import tempfile
+        from pathlib import Path
+        from eos.core import Event
+        from eos.stats import Stats
+        with tempfile.TemporaryDirectory() as d:
+            st = Stats(Path(d) / "breaks.csv", True)
+            for ev in (Event("stand_start", 0, 1200), Event("stand_end", 1800), Event("stand_cancelled", 50)):
+                st.record(ev)
+            self.assertEqual(st.summary()[1], "Longest sit today: 20 min, standing: 30 min")
+            self.assertEqual(Stats(st.path, True).summary(), st.summary())
+
+
+class TestHotkey(unittest.TestCase):
+    def test_parse(self):
+        from eos import hotkey
+        self.assertEqual(hotkey.normalise(" control + ALT+s "), "Ctrl+Alt+S")
+        self.assertEqual(hotkey.normalise(""), "")
+        self.assertEqual(hotkey.codes("Ctrl+Alt+S"), (0x0003, 0x53))
+        self.assertEqual(hotkey.codes("Win+Shift+F9"), (0x000C, 0x78))
+        for bad in ("S", "Shift+S", "Ctrl+Alt", "Ctrl+Alt+S+D", "Ctrl+Alt+Foo", "Ctrl++S"):
+            with self.assertRaises(ValueError, msg=bad):
+                hotkey.normalise(bad)
+
+    def test_bad_setting_falls_back(self):
+        self.assertEqual(Config.from_dict({"stand_hotkey": "banana"}).stand_hotkey, "Ctrl+Alt+S")
+        self.assertEqual(Config.from_dict({"stand_hotkey": ""}).stand_hotkey, "")
+        self.assertEqual(Config().stand_minutes, 45)
 
 
 class TestConfig(unittest.TestCase):

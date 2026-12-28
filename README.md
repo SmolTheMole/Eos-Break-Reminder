@@ -10,6 +10,8 @@ A break reminder for Windows that gets you out of the chair on a schedule you se
 * **Cursor nudges:** a countdown that follows your pointer before each break, and a "20 min since you stood"
   note after long stretches of sitting. Shake the mouse to send one away with a little poof.
 * **Posture reminder:** every 15 minutes a glowing orb rises on screen as a cue to sit tall.
+* **Standing desk?** Press Ctrl+Alt+S (or use the tray) when you stand up to work. Eos stops counting that as
+  sitting, keeps the posture reminders going, and nudges you to change position after 45 minutes.
 * **Smart about real breaks:** if you leave your desk, lock the PC or it goes to sleep, that counts and the timer restarts.
 * **Can't trap you:** hold Esc for 3 seconds to close any break, and a break always closes itself.
 
@@ -98,19 +100,32 @@ py -m eos --test --debug
 ```
 
 Test mode uses its own settings (`%APPDATA%\Eos\test\`): 1 min work, 10 s heads-up, 10 s break, a sitting
-nudge after 15 s and the posture arrow every 24 s. Add `--break-now` to get a break straight away.
+nudge after 15 s, the posture arrow every 24 s and 2 min of standing time. Add `--break-now` to get a break straight away.
 
 To try the nudges on demand: Settings → Cursor nudges → **Try a nudge** (then shake the mouse), and
-Settings → Posture → **Play it now**.
+Settings → Posture → **Play it now**. Settings → Standing → **Try the nudge** shows the end-of-standing one.
 
 ## 4. Use it normally
 
 Double-click **`run_eos.pyw`** (no console window), or run `pyw run_eos.pyw`.
 The icon appears in the tray (click the `^` next to the clock and drag it out to keep it visible).
 
-* **Tray menu:** status, today's summary, Break now, Pause (30 min / 1 h / until 04:00 tomorrow), Resume,
+* **Tray menu:** status, today's summary, Break now, Standing mode, Pause (30 min / 1 h / until 04:00 tomorrow), Resume,
   Gaming mode (Soft nudge / Off), Settings, Open data folder, Quit.
 * **Left-click** the icon to open Settings. **Save** applies changes immediately.
+
+**Standing mode, for a standing desk.** Eos can't see whether you're standing, so you tell it: press
+**Ctrl+Alt+S** or pick **Standing mode** in the tray menu, and do the same when you sit down. While it's on:
+
+* the tray icon is green, the sitting timer is off and no break screen appears;
+* posture reminders carry on, and the time note says "20 min standing";
+* after 45 minutes you get "switch position or walk", standing mode ends and a full sitting timer starts, so a
+  forgotten switch can't silence Eos. Still standing? Press the hotkey again;
+* stepping away for 3 minutes, locking the PC or sleep ends it too and counts as a natural break;
+* switching it off within a minute counts as a mis-press: your sitting time carries on as if nothing happened.
+
+Change the length and the hotkey in Settings → Standing. On some keyboard layouts AltGr counts as Ctrl+Alt, so
+if AltGr+S types a letter you need (ș, ś, ß), pick another hotkey.
 
 **Start menu and desktop shortcut with the icon:**
 
@@ -152,7 +167,8 @@ If you move the folder, start Eos once by hand and it updates the path. If it st
 | Video playing without input | **not** counted as a break (the app keeps the screen awake) |
 | In a call without typing | **not** counted as a break |
 | 20 min of sitting (then every 10) | "20 min since you stood" next to the cursor for 12 s |
-| Every 15 min of normal use | posture arrow rises in the middle of the screen you're on |
+| Every 15 min of normal use, sitting or standing | posture arrow rises in the middle of the screen you're on |
+| Standing mode, 45 min | "45 min standing: switch position or walk" for 20 s + chime (corner nudge in a game or call), then the sitting timer starts |
 
 Prompts: edit them in Settings → Break screen. Use `Title | smaller line`.
 
@@ -166,7 +182,7 @@ Everything lives in `%APPDATA%\Eos\` (Settings → General → Open data folder)
 * `eos.log`: what happened and why (rotates at 1 MB). Turn on **Detailed debug log** for a status line every 10 s.
 * `breaks.csv`: optional (Settings → General). Columns: `timestamp, event, duration_s, sat_for_s, detail`.
   Events: `break_taken`, `break_skipped`, `break_snoozed`, `idle_reset` (natural break), `soft_nudge`,
-  `break_interrupted`.
+  `break_interrupted`, `stand_start`, `stand_end` (its duration is the time you stood), `stand_cancelled` (mis-press).
 * `state.json`: remembers a pause across restarts.
 
 Apart from the optional start-with-Windows entry, Eos keeps nothing outside this folder, and it never uses the network.
@@ -205,6 +221,7 @@ eos/
   app.py               controller: ticks once a second, runs toasts / break screen / tray
   core.py              the decision logic as a pure state machine (unit-tested)
   detect.py            game / call detection
+  hotkey.py            the global hotkey for standing mode
   winapi.py            all Win32 calls (ctypes), each fails safe
   overlay.py           full-screen break screen
   nudges.py            cursor nudges, shake detection, poof
