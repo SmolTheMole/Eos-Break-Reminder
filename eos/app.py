@@ -336,6 +336,8 @@ class App:
         self.watchdog.overlay_closed()
         self._handle(self.sched.on_break_end(result, time.time()), [])
         self.tray.refresh()
+        if result == "standing":
+            self._standing_toast()
 
     # ----------------------------------------------------------- tray actions
     def break_now(self) -> None:
@@ -377,28 +379,34 @@ class App:
         if self.sched.phase == STANDING:
             acts, evs = self.sched.stop_standing(now, how)
             carried_on = evs[0].kind == "stand_cancelled"
-            title, chime = "Standing mode off", "warn"
+            chime = "warn"
         else:
             if self.sched.phase == PAUSED:  # you're clearly back
                 self.state.pop("pause_until", None)
                 save_state(self.paths.state, self.state)
             acts, evs = self.sched.start_standing(now, how)
             carried_on = False
-            title, chime = "Standing mode on", "end"
+            chime = "end"
         self._handle(evs, acts)
         if self.sit is not None:
             self.sit.close(fade=False)  # "20 min since you stood" is no longer true
         if self.ctx.exclusive_fullscreen:
             self.sounds.play(chime)  # rising chime = on, single note = off
             return
-        left = fmt_duration(self.sched.seconds_until_due(time.time()))
         if self.sched.phase == STANDING:
-            body = f"I'll nudge you to change position in {left}."
+            self._standing_toast()
         elif carried_on:
-            body = "That was quick, so your sitting time carries on as before."
+            self._info_toast("Standing mode off", "That was quick, so your sitting time carries on as before.", 4)
         else:
-            body = f"Next break in {left}."
-        self._info_toast(title, body, 4)
+            left = fmt_duration(self.sched.seconds_until_due(time.time()))
+            self._info_toast("Standing mode off", f"Next break in {left}.", 4)
+
+    def _standing_toast(self) -> None:
+        left = fmt_duration(self.sched.seconds_until_due(time.time()))
+        combo = self.cfg.stand_hotkey
+        off = f"{combo} or the tray" if combo else "the tray"
+        self._info_toast("Standing mode on", f"I'll nudge you to change position in {left}. "
+                         f"Sitting down before that? Switch it off with {off}.", 6)
 
     def _set_hotkey(self) -> None:
         combo = self.cfg.stand_hotkey

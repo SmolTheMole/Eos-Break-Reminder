@@ -208,7 +208,7 @@ class SettingsWindow:
         c = self._card(p, eyebrow="SWITCH IT ON AND OFF")
         self._entry(c, "stand_hotkey", "Hotkey", cfg.stand_hotkey,
                     hint="Works in any app. For example Ctrl+Alt+S, Ctrl+Shift+F9 or Win+Shift+U; leave it empty for "
-                         "none. You can also use Standing mode in the tray menu. If AltGr plus this letter types a "
+                         "none. You can also use the tray menu, or I'll stand on the break screen. If AltGr plus this letter types a "
                          "character on your keyboard, pick another one.")
 
     def _sound(self, p, cfg):

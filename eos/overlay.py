@@ -162,18 +162,21 @@ class _View:
         self.detail_id = c.create_text(cx, (tb[3] if tb else ry + dr + 58 * s) + 8 * s, text=detail, fill=TEXT_DIM,
                                        anchor="n", width=wrap, justify="center", font=font(c, "regular", 17 * s))
 
-        bw, bh, gap = int(214 * s), int(50 * s), int(12 * s)
+        bw, bw2, bh, gap = int(194 * s), int(134 * s), int(50 * s), int(12 * s)
+        bx = int(cx - (bw + 2 * bw2 + 2 * gap) / 2)
         by = int(py + ph - bh - 36 * s)
         left = ov.snoozes_left
         snooze_label = (f"Snooze {fmt_short(ov.snooze_s)} · {left} left" if left > 0 else "No snoozes left")
-        self.snooze = _Pill(self, "snooze", int(cx - gap / 2 - bw), by, bw, bh, snooze_label, "primary",
+        self.snooze = _Pill(self, "snooze", bx, by, bw, bh, snooze_label, "primary",
                             enabled=left > 0)
-        self.skip = _Pill(self, "skip", int(cx + gap / 2), by, bw, bh, "Hold to skip", "secondary")
+        self.stand = _Pill(self, "stand", bx + bw + gap, by, bw2, bh, "I'll stand", "secondary")
+        self.skip = _Pill(self, "skip", bx + bw + bw2 + 2 * gap, by, bw2, bh, "Hold to skip", "secondary")
         self.foot_id = c.create_text(cx, h - 36 * s, text=FOOT, fill=TEXT_FAINT, font=font(c, "regular", 13 * s))
         self._foot = FOOT
 
         if left > 0:
             c.tag_bind("snooze", "<ButtonRelease-1>", lambda e: ov.snooze())
+        c.tag_bind("stand", "<ButtonRelease-1>", lambda e: ov.stand())
         c.tag_bind("skip", "<ButtonPress-1>", lambda e: ov.hold_start(self))
         c.bind("<ButtonRelease-1>", lambda e: ov.hold_end(), add="+")
         top.bind("<KeyPress-Escape>", lambda e: ov.tk_esc(True))
@@ -208,7 +211,7 @@ class _View:
 class BreakOverlay:
     """Shows the break on every monitor and calls on_done(result) exactly once.
 
-    result: completed | skipped | snoozed | escaped | timeout | interrupted | error
+    result: completed | skipped | snoozed | standing | escaped | timeout | interrupted | error
     """
 
     def __init__(self, root: tk.Misc, *, break_s: float, prompt: str, snoozes_left: int, snooze_s: float,
@@ -362,6 +365,7 @@ class BreakOverlay:
             v.c.itemconfigure(v.title_id, text="Nice work")
             v.c.itemconfigure(v.detail_id, text=f"Next break in {fmt_short(self.next_work_s)}")
             v.c.itemconfigure("snooze", state="hidden")
+            v.c.itemconfigure("stand", state="hidden")
             v.c.itemconfigure("skip", state="hidden")
         self._after(1600, lambda: self.finish("completed"))
 
@@ -383,6 +387,11 @@ class BreakOverlay:
     def snooze(self) -> None:
         if self.snoozes_left > 0 and not self.completing:
             self.finish("snoozed")
+
+    def stand(self) -> None:
+        """Carry on working, standing (standing mode)."""
+        if not self.completing:
+            self.finish("standing")
 
     # ---------------------------------------------------------------- closing
     def finish(self, result: str, fade: bool = True) -> None:

@@ -10,7 +10,7 @@ A break reminder for Windows that gets you out of the chair on a schedule you se
 * **Cursor nudges:** a countdown that follows your pointer before each break, and a "20 min since you stood"
   note after long stretches of sitting. Shake the mouse to send one away with a little poof.
 * **Posture reminder:** every 15 minutes a glowing orb rises on screen as a cue to sit tall.
-* **Standing desk?** Press Ctrl+Alt+S (or use the tray) when you stand up to work. Eos stops counting that as
+* **Standing desk?** Press Ctrl+Alt+S (or use the tray, or **I'll stand** on the break screen) when you stand up to work. Eos stops counting that as
   sitting, keeps the posture reminders going, and nudges you to change position after 45 minutes.
 * **Smart about real breaks:** if you leave your desk, lock the PC or it goes to sleep, that counts and the timer restarts.
 * **Can't trap you:** hold Esc for 3 seconds to close any break, and a break always closes itself.
@@ -20,7 +20,7 @@ Everything is optional and adjustable in a settings window. Settings apply immed
 ## What it looks like
 
 **Break screen.** A calm, blurred screen on every monitor, with a countdown ring and a prompt you can edit.
-Snooze it (up to twice) or hold the Skip button for 3 seconds; hold Esc for 3 seconds to close it at any time.
+Snooze it (up to twice), choose **I'll stand** to keep working on your feet, or hold the Skip button for 3 seconds; hold Esc for 3 seconds to close it at any time.
 
 <p align="center"><img src="docs/break-screen.png" width="760" alt="The Eos break screen: a countdown ring, a prompt and Snooze and Hold to skip buttons over a blurred desktop"></p>
 
@@ -115,14 +115,16 @@ The icon appears in the tray (click the `^` next to the clock and drag it out to
 * **Left-click** the icon to open Settings. **Save** applies changes immediately.
 
 **Standing mode, for a standing desk.** Eos can't see whether you're standing, so you tell it: press
-**Ctrl+Alt+S** or pick **Standing mode** in the tray menu, and do the same when you sit down. While it's on:
+**Ctrl+Alt+S** or pick **Standing mode** in the tray menu, and do the same when you sit down. When a break comes up,
+**I'll stand** on the break screen switches it on too. While it's on:
 
 * the tray icon is green, the sitting timer is off and no break screen appears;
 * posture reminders carry on, and the time note says "20 min standing";
 * after 45 minutes you get "switch position or walk", standing mode ends and a full sitting timer starts, so a
   forgotten switch can't silence Eos. Still standing? Press the hotkey again;
 * stepping away for 3 minutes, locking the PC or sleep ends it too and counts as a natural break;
-* switching it off within a minute counts as a mis-press: your sitting time carries on as if nothing happened.
+* switching it off within a minute counts as a mis-press: your sitting time carries on as if nothing happened
+  (and a break you left with **I'll stand** comes back).
 
 Change the length and the hotkey in Settings → Standing. On some keyboard layouts AltGr counts as Ctrl+Alt, so
 if AltGr+S types a letter you need (ș, ś, ß), pick another hotkey.

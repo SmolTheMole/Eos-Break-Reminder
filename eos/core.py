@@ -326,7 +326,11 @@ class Scheduler:
         acts: List[Action] = []
         if self.phase == WARNING:
             acts.append(Action("cancel_warn"))
-        sat = self.sit_seconds(now)
+        ev = self._enter_standing(now, self.sit_seconds(now), how)
+        acts.append(Action("state"))
+        return acts, [ev]
+
+    def _enter_standing(self, now: float, sat: float, how: str) -> Event:
         before = None if self.phase == PAUSED or self.away else dict(
             sit_start=self.sit_start, due_at=self.due_at, snoozes_used=self.snoozes_used,
             next_sit_at=self.next_sit_at, next_posture=self.next_posture)
@@ -336,8 +340,7 @@ class Scheduler:
         self.away = False
         self.phase = STANDING
         self.stand_start = now
-        acts.append(Action("state"))
-        return acts, [Event("stand_start", 0.0, sat, how)]
+        return Event("stand_start", 0.0, sat, how)
 
     def stop_standing(self, now: float, how: str = "") -> Result:
         """You sat down again: a full sitting timer starts, unless standing was only a mis-press."""
@@ -434,7 +437,7 @@ class Scheduler:
 
     # ------------------------------------------------------ user commands
     def on_break_end(self, result: str, now: float) -> List[Event]:
-        """result: completed | skipped | snoozed | escaped | timeout | interrupted | error"""
+        """result: completed | skipped | snoozed | standing | escaped | timeout | interrupted | error"""
         started = self.break_started if self.break_started is not None else now
         dur = max(0.0, now - started)
         sat = max(0.0, started - self.sit_start)
@@ -446,6 +449,8 @@ class Scheduler:
             self.phase = WORKING
             self.due_at = now + self.t.snooze_s
             self.warned = False
+        elif result == "standing":
+            evs.append(self._enter_standing(now, sat, "break screen"))
         elif result == "interrupted" and dur < self.t.break_s * 0.5:
             evs.append(Event("break_interrupted", dur, sat, "call started during break"))
             self.phase = DEFERRED
