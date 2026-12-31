@@ -11,7 +11,7 @@ from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
 
-from . import hotkey, winapi
+from . import __version__, hotkey, winapi
 from .config import Config
 from .ui_common import GREY as G
 from .ui_common import ON_ACCENT, accent_hex, apply_window_icon, fmt_clock, mix, tk_family
@@ -26,7 +26,7 @@ SECTIONS = [
     ("standing", "Standing", "For a standing desk: tell Eos you're up, and it stops counting that as sitting."),
     ("sound", "Sound", "Chimes for the heads-up, nudges and the end of a break."),
     ("games", "Games & calls", "Never cover a game or a meeting: these get a soft corner nudge instead."),
-    ("general", "General", "Startup, idle detection and logs."),
+    ("general", "General", "Startup, updates, idle detection and logs."),
 ]
 FOOTER_ACTION = {"nudges": "Try a nudge", "posture": "Play it now", "standing": "Try the nudge"}
 
@@ -256,6 +256,11 @@ class SettingsWindow:
         c = self._card(p, eyebrow="STARTUP")
         self._switch_row(c, "start_with_windows", "Start Eos when I sign in to Windows", cfg.start_with_windows,
                          hint="Ignored while running in --test mode." if self.app.test_mode else None)
+        c = self._card(p, eyebrow="UPDATES")
+        self._switch_row(c, "check_updates", "Check for updates once a day", cfg.check_updates,
+                         hint=f"You have Eos {__version__}. A check only asks GitHub for the latest version number, "
+                              "and nothing installs until you click Update.")
+        self._button(c, "Check now", self._check_updates)
         c = self._card(p, eyebrow="IDLE DETECTION")
         self._switch_row(c, "ignore_idle_when_display_required",
                          "Don't count idle time as a break while a video or game keeps the screen awake",
@@ -444,6 +449,14 @@ class SettingsWindow:
         text = tb.get("1.0", "end").strip("\n")
         tb.delete("1.0", "end")
         tb.insert("1.0", f"{text}\n{line}".strip("\n"))
+
+    def _check_updates(self) -> None:
+        def report(text, is_error):
+            try:
+                self.status.configure(text=text, text_color="#e07a6b" if is_error else G["text3"])
+            except Exception:
+                pass  # the window was closed meanwhile
+        self.app.check_updates_now(report)
 
     def _ask_again(self) -> None:
         self.app.ask_all_apps_again()

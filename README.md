@@ -51,9 +51,16 @@ either one away.
 
 *Eos is the Greek goddess of the dawn, the one who makes the sun rise.*
 
-**Download:** the easiest way is the ready-made Windows build. Open the [Releases](../../releases) page, download
-`Eos-windows.zip`, unzip it anywhere you like and double-click `Eos.exe`. No Python needed. (Windows SmartScreen may
-warn that the app is from an unknown publisher: click "More info", then "Run anyway".)
+**Download:** get `Eos-Setup.exe` from the [Releases](../../releases/latest) page and run it. No Python and no admin
+rights needed. (Windows SmartScreen may warn that the app is from an unknown publisher: click "More info", then
+"Run anyway".)
+
+**Updates:** Eos looks for a new version once a day and asks before installing it. Click **Update** and it downloads,
+installs and restarts by itself; your settings are kept. You can check by hand, or switch the daily check off, in
+Settings → General. To uninstall, use Windows' own **Installed apps** list.
+
+Coming from the zip version (1.2 or older)? Run the setup once, then delete the old folder.
+
 Prefer to run from source? Follow the steps below.
 
 ---
@@ -191,7 +198,11 @@ Everything lives in `%APPDATA%\Eos\` (Settings → General → Open data folder)
   `break_interrupted`, `stand_start`, `stand_end` (its duration is the time you stood), `stand_cancelled` (mis-press).
 * `state.json`: remembers a pause across restarts, and the names of apps you said aren't games.
 
-Apart from the optional start-with-Windows entry, Eos keeps nothing outside this folder, and it never uses the network.
+The app itself is in `%LOCALAPPDATA%\Programs\Eos`. Uninstalling leaves your settings folder in place; delete it by
+hand if you want it gone.
+
+Eos goes online for one thing only: asking GitHub for the latest version number, and downloading the update if you
+click **Update**. It sends nothing about you or what you do. Switch the daily check off and it stays offline.
 
 ## 9. Build the .exe yourself (optional)
 
@@ -205,14 +216,24 @@ py -m pip install pyinstaller
 py -m PyInstaller --noconfirm --windowed --name Eos --icon eos/assets/eos.ico --collect-all customtkinter --hidden-import pystray._win32 --add-data "eos/assets;eos/assets" run_eos.pyw
 ```
 
-**On GitHub:** `.github/workflows/build-exe.yml` builds the exe on a Windows machine whenever a release is
-published and attaches `Eos-windows.zip` to it. You can also run it by hand from the repo's **Actions** tab
-(the zip then appears under the run's artifacts).
+**The installer:** with [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed, run
+`ISCC /DAppVersion=1.3.0 installer\eos.iss` after building the exe. It writes `dist\Eos-Setup.exe`.
+
+**On GitHub:** `.github/workflows/build-exe.yml` builds the exe and the installer on a Windows machine whenever a
+release is published, and attaches `Eos-Setup.exe` to it. You can also run it by hand from the repo's **Actions** tab
+(the installer then appears under the run's artifacts).
+
+**Publishing a new version:** change `__version__` in `eos/__init__.py`, then publish a release with the matching tag
+(`1.4.0` → `v1.4`). The build stops if they don't match. Everyone's Eos offers the update within a day; pre-releases
+are never offered.
 
 Unsigned executables built with PyInstaller are sometimes flagged by Windows SmartScreen or antivirus tools.
 The folder build (the default here) is flagged less often than `--onefile`, which also starts a few seconds slower.
 
 ## 10. For developers
+
+To try the update button without waiting for a new release, start the installed app with
+`Eos.exe --pretend-version 1.0`: it then offers you the latest release.
 
 ```
 py -m unittest discover -s tests -v     # scheduler tests with simulated time (no Windows needed)
@@ -221,7 +242,8 @@ py -m unittest discover -s tests -v     # scheduler tests with simulated time (n
 ```
 run_eos.pyw            launcher (no console)
 build_exe.bat          builds dist\Eos\Eos.exe on Windows
-.github/workflows/     builds the exe on GitHub when a release is published
+installer/eos.iss      the installer (Inno Setup)
+.github/workflows/     builds the exe and installer on GitHub when a release is published
 eos/
   __main__.py          CLI flags, logging, single instance, startup
   app.py               controller: ticks once a second, runs toasts / break screen / tray
@@ -229,7 +251,8 @@ eos/
   detect.py            game / call detection
   hotkey.py            the global hotkey for standing mode
   newapps.py           decides when to ask about an app Eos hasn't seen
-  prompt.py            the "Is it a game?" question
+  prompt.py            the small question cards ("Is it a game?", "Eos 1.4 is available")
+  updates.py           finds, verifies and starts updates
   winapi.py            all Win32 calls (ctypes), each fails safe
   overlay.py           full-screen break screen
   nudges.py            cursor nudges, shake detection, poof
