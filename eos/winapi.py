@@ -46,6 +46,7 @@ class WindowInfo:
     title: str
     cls: str
     fullscreen: bool
+    path: str = ""
 
 
 _warned = set()
@@ -337,23 +338,37 @@ def _class_name(hwnd) -> str:
     return buf.value
 
 
-def process_name(pid: int) -> str:
+def process_path(pid: int) -> str:
+    """Full path of a process, or only its name if Windows won't open it (some protected games)."""
     if not IS_WINDOWS or not pid:
         return ""
     try:
         h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
-            return ""
+            return _name_from_list(pid)
         try:
             size = wt.DWORD(1024)
             buf = ctypes.create_unicode_buffer(1024)
             if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
-                return os.path.basename(buf.value)
+                return buf.value
         finally:
             kernel32.CloseHandle(h)
     except Exception:
-        _fail("process_name")
-    return ""
+        _fail("process_path")
+    return _name_from_list(pid)
+
+
+def _name_from_list(pid: int) -> str:
+    """The name from the system's process list, which needs no access to the process itself."""
+    try:
+        import psutil
+        return psutil.Process(pid).name()
+    except Exception:
+        return ""
+
+
+def process_name(pid: int) -> str:
+    return os.path.basename(process_path(pid))
 
 
 def _monitor_rect_for(hwnd):
@@ -394,7 +409,8 @@ def foreground_info() -> Optional[WindowInfo]:
         pid = wt.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         cls = _class_name(hwnd)
-        return WindowInfo(hwnd=hwnd, pid=pid.value, process=process_name(pid.value),
+        path = process_path(pid.value)
+        return WindowInfo(hwnd=hwnd, pid=pid.value, process=os.path.basename(path), path=path,
                           title=_window_text(hwnd), cls=cls, fullscreen=is_fullscreen(hwnd, cls))
     except Exception:
         _fail("foreground_info")

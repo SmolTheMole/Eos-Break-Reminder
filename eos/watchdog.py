@@ -20,7 +20,8 @@ from . import winapi
 log = logging.getLogger(__name__)
 
 HANG_S = 45          # UI thread silent this long = hung
-ESC_KILL_S = 6       # Esc held this long while a break screen is (supposedly) up
+ESC_KILL_S = 6       # Esc held this long while a break screen is up...
+ESC_SILENT_S = 4     # ...and the UI thread, which reports every second, has gone quiet: it's frozen
 
 
 class Watchdog(threading.Thread):
@@ -62,7 +63,7 @@ class Watchdog(threading.Thread):
                 self._die("break screen still open past its deadline")
             if winapi.key_down(winapi.VK_ESCAPE):
                 self._esc_since = self._esc_since or now
-                if now - self._esc_since > ESC_KILL_S:
+                if now - self._esc_since > ESC_KILL_S and now - self.heartbeat > ESC_SILENT_S:
                     self._die("Esc held but the break screen did not close")
             else:
                 self._esc_since = None
