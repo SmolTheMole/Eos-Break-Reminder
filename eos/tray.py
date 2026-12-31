@@ -52,6 +52,8 @@ class Tray:
                      checked=lambda item: app.cfg.game_mode == "off", radio=True),
             )),
             Menu.SEPARATOR,
+            Item(text(app.update_label), lambda: post(app.install_update),
+                 visible=lambda item: bool(app.update_label())),
             Item("Settings…", lambda: post(app.open_settings), default=True),
             Item("Open data folder", lambda: post(app.open_data_folder)),
             Menu.SEPARATOR,

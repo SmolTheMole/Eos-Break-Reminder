@@ -536,6 +536,100 @@ class TestNewApps(unittest.TestCase):
         self.assertEqual(self.front(w, ("other.exe", "D:\\other.exe"), start=20, seconds=80), [68])
 
 
+class TestUpdates(unittest.TestCase):
+    DATA = b"pretend installer" * 1000
+
+    def release(self, tag="v1.4", **asset):
+        import hashlib
+        from eos import updates
+        a = {"name": updates.SETUP, "state": "uploaded", "size": len(self.DATA),
+             "browser_download_url": updates.FILE_URL + f"{tag}/{updates.SETUP}",
+             "digest": "sha256:" + hashlib.sha256(self.DATA).hexdigest(), **asset}
+        return {"tag_name": tag, "draft": False, "prerelease": False, "assets": [{"name": "x.zip"}, a]}
+
+    def test_versions(self):
+        from eos.updates import newer, parse_version
+        self.assertEqual(parse_version("v1.3"), parse_version("1.3.0"))
+        self.assertEqual(parse_version("v.1.0"), (1,))
+        self.assertEqual(parse_version("nightly"), ())
+        self.assertTrue(newer("v1.10", "1.9.2"))
+        for same_or_older in ("1.3", "v1.3.0", "1.2.9", "latest", ""):
+            self.assertFalse(newer(same_or_older, "1.3.0"), same_or_older)
+
+    def test_read_release(self):
+        from eos.updates import read_release
+        self.assertEqual(read_release(self.release()).version, "1.4")
+        self.assertIsNone(read_release({**self.release(), "prerelease": True}))
+        self.assertIsNone(read_release({**self.release(), "assets": []}))       # exe not attached yet
+        self.assertIsNone(read_release({"message": "Not Found"}))
+        for bad in ({"digest": None}, {"digest": "sha256:12"}, {"browser_download_url": "https://evil.example/Eos-Setup.exe"},
+                    {"state": "starter"}, {"size": 0}, {"size": 10**10}):
+            self.assertIsNone(read_release(self.release(**bad)), bad)
+
+    def download(self, served):
+        import io
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from eos import updates
+        rel = updates.read_release(self.release())
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(updates, "_open", return_value=io.BytesIO(served)):
+            try:
+                return updates.download(rel, Path(d)).read_bytes()
+            finally:
+                self.left_over = [p.name for p in Path(d).iterdir()]
+
+    def test_download_is_verified(self):
+        from eos.updates import UpdateError
+        self.assertEqual(self.download(self.DATA), self.DATA)
+        for bad in (self.DATA[:-1], self.DATA + b"x", self.DATA[:-1] + b"X", b""):
+            with self.assertRaises(UpdateError):
+                self.download(bad)
+            self.assertEqual(self.left_over, [])
+
+    def test_only_https(self):
+        from unittest import mock
+        from eos import updates
+        reply = mock.Mock(**{"geturl.return_value": "http://example.com/x"})
+        with mock.patch("urllib.request.urlopen", return_value=reply), self.assertRaises(updates.UpdateError):
+            updates._open("https://github.com/x", 1)
+
+    def test_updater_reports_back(self):
+        import queue
+        from unittest import mock
+        from eos import updates
+        q, seen = queue.Queue(), []
+        for current, reply, expected in (("1.3.0", self.release(), ("1.4", "")), ("1.4.0", self.release(), (None, "")),
+                                         ("1.3.0", OSError("offline"), (None, "Couldn't reach GitHub."))):
+            up = updates.Updater(lambda fn, *a: q.put(fn), current)
+            side = {"side_effect": reply} if isinstance(reply, Exception) else {
+                "return_value": updates.read_release(reply)}
+            with mock.patch.object(updates, "latest", **side):
+                self.assertTrue(up.check(lambda rel, err: seen.append((rel and rel.version, err))))
+                self.assertFalse(up.check(None))            # one at a time
+                q.get(timeout=5)()
+            self.assertEqual(seen.pop(), expected)
+            self.assertFalse(up.busy)
+
+    def test_clean_up(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from eos import updates
+        with tempfile.TemporaryDirectory() as d, mock.patch("tempfile.gettempdir", return_value=d):
+            for name in ("Eos-update-abc", "something-else"):
+                (Path(d) / name).mkdir()
+                (Path(d) / name / "file").write_text("x")
+            updates.clean_up()
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["something-else"])
+
+    def test_setup_environment(self):
+        from eos.updates import clean_env, setup_command
+        env = clean_env({"PATH": "x", "_PYI_ARCHIVE_FILE": "a", "_MEIPASS2": "b"})
+        self.assertEqual(env, {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+        self.assertIn("/RELAUNCH=C:\\a b\\Eos.exe", setup_command("s.exe", "C:\\a b\\Eos.exe"))
+
+
 class TestConfig(unittest.TestCase):
     def test_bad_values_fall_back(self):
         cfg = Config.from_dict({"work_minutes": "abc", "break_seconds": 99999, "game_mode": "nope",

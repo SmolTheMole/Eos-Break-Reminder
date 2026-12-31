@@ -110,6 +110,7 @@ class Config:
     ignore_processes: list = field(default_factory=lambda: ["explorer.exe"])
     # general
     ignore_idle_when_display_required: bool = True
+    check_updates: bool = True       # ask GitHub once a day whether there's a newer version
     start_with_windows: bool = False
     csv_logging: bool = False
     debug_logging: bool = False

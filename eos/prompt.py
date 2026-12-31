@@ -1,4 +1,4 @@
-"""The "Is this a game?" question: a small card with two real buttons.
+"""Small question cards with two real buttons ("Is it a game?", "Eos 1.4 is available").
 
 Unlike the nudges it can be clicked, so it's an ordinary Tk window, marked so
 that Windows never gives it the keyboard: your typing and your game keep the
@@ -22,11 +22,12 @@ log = logging.getLogger(__name__)
 BG, EDGE = "#1b2027", "#2d353f"
 
 
-class AppPrompt:
-    """on_answer gets True (a game), False (not a game) or None (no answer), exactly once."""
+class QuestionCard:
+    """on_answer gets True (first button), False (second) or None (no answer), exactly once."""
 
-    def __init__(self, root: tk.Misc, exe: str, on_answer: Callable[[Optional[bool]], None], seconds: float = 20):
-        self.root, self.exe, self.on_answer = root, exe, on_answer
+    def __init__(self, root: tk.Misc, title: str, body: str, yes: str, no: str,
+                 on_answer: Callable[[Optional[bool]], None], seconds: float = 20):
+        self.root, self.on_answer = root, on_answer
         self.closed = False
         self._photos: list = []
         mon = winapi.monitor_at(*pointer(root))
@@ -42,18 +43,15 @@ class AppPrompt:
         t.attributes("-alpha", 0.0)
         c = self.c = tk.Canvas(t, width=w, height=10, bg=BG, highlightthickness=0, bd=0)
         c.pack()
-        name = exe[:-4] if exe.lower().endswith(".exe") else exe
-        name = name if len(name) <= 30 else name[:29] + "…"
         y = pad
         for text, kind, px, color, gap in (
-                (f"New app: {name}", "semibold", 15, TEXT, 5),
-                ("Is it a game? Games get a small corner nudge instead of the full break screen.",
-                 "regular", 13, TEXT_DIM, 14)):
+                (title, "semibold", 15, TEXT, 5),
+                (body, "regular", 13, TEXT_DIM, 14)):
             i = c.create_text(pad, y, text=text, anchor="nw", fill=color, width=w - 2 * pad, font=font(c, kind, px * s))
             y = c.bbox(i)[3] + int(gap * s)
         bh, bw, gap = int(36 * s), int(126 * s), int(10 * s)
-        self._button("game", pad, y, bw, bh, "It's a game", accent_hex(), ON_ACCENT, True)
-        self._button("no", pad + bw + gap, y, bw, bh, "Not a game", G["control"], TEXT, False)
+        self._button("yes", pad, y, bw, bh, yes, accent_hex(), ON_ACCENT, True)
+        self._button("no", pad + bw + gap, y, bw, bh, no, G["control"], TEXT, False)
         h = y + bh + pad
         c.configure(height=h)
         c.create_rectangle(0, 0, w - 1, h - 1, outline=EDGE)
@@ -67,10 +65,10 @@ class AppPrompt:
         winapi.round_corners(hwnd)
         t.attributes("-alpha", 1.0)
         if hwnd and before and winapi.foreground_hwnd() == hwnd:
-            log.warning("the app question took the focus; giving it back")
+            log.warning("the question card took the focus; giving it back")
             winapi.force_foreground(before)
         self._job = root.after(int(seconds * 1000), self._answer, None)
-        log.info("asking whether %s is a game", exe)
+        log.info("question card: %s", title)
 
     def _button(self, tag, x, y, w, h, label, fill, text_color, answer) -> None:
         def pill(color):
@@ -101,8 +99,22 @@ class AppPrompt:
             self.root.after_cancel(self._job)
             self.top.destroy()
         except Exception:
-            log.debug("closing the app question failed", exc_info=True)
+            log.debug("closing the question card failed", exc_info=True)
         try:
             self.on_answer(answer)
         except Exception:
-            log.exception("app question handler failed")
+            log.exception("question card handler failed")
+
+
+def ask_is_game(root: tk.Misc, exe: str, on_answer: Callable[[Optional[bool]], None]) -> QuestionCard:
+    name = exe[:-4] if exe.lower().endswith(".exe") else exe
+    name = name if len(name) <= 30 else name[:29] + "…"
+    return QuestionCard(root, f"New app: {name}",
+                        "Is it a game? Games get a small corner nudge instead of the full break screen.",
+                        "It's a game", "Not a game", on_answer)
+
+
+def ask_update(root: tk.Misc, version: str, on_answer: Callable[[Optional[bool]], None]) -> QuestionCard:
+    return QuestionCard(root, f"Eos {version} is available",
+                        "It installs by itself and Eos restarts. Your settings are kept.",
+                        "Update", "Later", on_answer, seconds=30)

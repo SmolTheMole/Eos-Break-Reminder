@@ -8,10 +8,11 @@ import queue
 import random
 import time
 import tkinter as tk
+import webbrowser
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from . import autostart, winapi
+from . import __version__, autostart, updates, winapi
 from .config import Config, Paths, load_state, save_state
 from .core import (BREAK, DEFERRED, PAUSED, STANDING, WARNING, Action, Context, Event, Scheduler, Timing,
                    fmt_duration)
@@ -21,7 +22,7 @@ from .newapps import AppWatch
 from .nudges import CursorNudge
 from .overlay import BreakOverlay
 from .posture import PostureArrow
-from .prompt import AppPrompt
+from .prompt import QuestionCard, ask_is_game, ask_update
 from .sound import Sounds
 from .stats import Stats
 from .toast import Toast
@@ -32,7 +33,8 @@ log = logging.getLogger(__name__)
 
 
 class App:
-    def __init__(self, cfg: Config, paths: Paths, *, test_mode: bool = False, relaunch_cmd=None):
+    def __init__(self, cfg: Config, paths: Paths, *, test_mode: bool = False, relaunch_cmd=None,
+                 version: str = __version__):
         self.cfg = cfg
         self.paths = paths
         self.test_mode = test_mode
@@ -48,8 +50,13 @@ class App:
         self.stats = Stats(paths.csv, cfg.csv_logging)
         self.state = load_state(paths.state)
         self.apps = AppWatch(self.state.get("apps"))
-        self.app_prompt: Optional[AppPrompt] = None
+        self.card: Optional[QuestionCard] = None   # one question at a time
         now = time.time()
+        self.updater = updates.Updater(self.post, version)
+        last = self.state.get("update_checked")
+        last = min(last, now) if isinstance(last, (int, float)) else 0
+        self.next_update_check = max(now + updates.FIRST_CHECK_S, last + updates.CHECK_EVERY_S)
+        self.next_update_offer = 0.0
         self.sched = Scheduler(Timing.from_config(cfg), now)
         pu = self.state.get("pause_until")
         if isinstance(pu, (int, float)) and pu > now:
@@ -87,14 +94,23 @@ class App:
         log.info("running: work %s, break %s, idle reset %s%s", fmt_duration(self.cfg.work_minutes * 60),
                  fmt_short(self.cfg.break_seconds), fmt_duration(self.cfg.idle_threshold_minutes * 60),
                  " [TEST MODE]" if self.test_mode else "")
-        self.root.after(800, lambda: self._info_toast(
-            "Eos is running" + (" (test mode)" if self.test_mode else ""),
-            f"Next break in {fmt_duration(self.sched.seconds_until_due(time.time()))}. "
-            "Find me in the tray (^ next to the clock).", 6))
+        self.root.after(800, self._hello)
+        self.root.after(30_000, updates.clean_up)  # by then the setup that started us has closed
         try:
             self.root.mainloop()
         finally:
             self._cleanup()
+
+    def _hello(self) -> None:
+        title = "Eos is running" + (" (test mode)" if self.test_mode else "")
+        updating_to = self.state.pop("updating_to", None)
+        if updating_to:  # we were restarted by an update
+            save_state(self.paths.state, self.state)
+            done = not updates.newer(updating_to, __version__)
+            title = f"Eos updated to {updating_to}" if done else "The update didn't go through"
+            log.info("update to %s: %s", updating_to, "done" if done else f"failed, still on {__version__}")
+        self._info_toast(title, f"Next break in {fmt_duration(self.sched.seconds_until_due(time.time()))}. "
+                         "Find me in the tray (^ next to the clock).", 6)
 
     def post(self, fn, *args) -> None:
         """Thread-safe: run fn(*args) on the Tk thread (used by the tray)."""
@@ -160,7 +176,9 @@ class App:
         acts, evs = self.sched.tick(now, idle, locked, self.ctx)
         self._handle(evs, acts)
         if self.ctx_at == now:  # just looked at what's in front
-            self._watch_apps(now, idle, locked)
+            ok = self._good_moment(idle, locked)
+            self._watch_updates(now, ok)
+            self._watch_apps(now, ok)
 
         if now - self._last_debug >= 10:
             self._last_debug = now
@@ -194,19 +212,105 @@ class App:
             elif a.kind == "state":
                 self.tray.refresh()
 
+    # ------------------------------------------------------- question cards
+    def _card_open(self) -> bool:
+        return self.card is not None and not self.card.closed
+
+    def _good_moment(self, idle: float, locked: bool) -> bool:
+        """For a question card: not over a full-screen app, in a call, or while you're away."""
+        return (self.ctx.kind != "call" and not self.ctx.exclusive_fullscreen
+                and not self.ctx.details.get("fg_fullscreen") and not locked and idle < 20
+                and self.sched.phase not in (BREAK, WARNING, PAUSED)
+                and not self._floating_busy() and not self._card_open())
+
+    # --------------------------------------------------------------- updates
+    def _watch_updates(self, now: float, ok: bool) -> None:
+        """Once a day: look for a new version, and offer it at a good moment."""
+        if not self.cfg.check_updates or self.test_mode or not updates.can_install():
+            return
+        if now >= self.next_update_check:
+            self.next_update_check = now + updates.RETRY_S
+            self.updater.check(self._update_checked)
+        if ok and self.ctx.normal and self.updater.available and not self.updater.busy \
+                and now >= self.next_update_offer:
+            self._offer_update()
+
+    def _update_checked(self, rel, error: str) -> None:
+        if not error:
+            now = time.time()
+            self.next_update_check = now + updates.CHECK_EVERY_S
+            self.state["update_checked"] = now
+            save_state(self.paths.state, self.state)
+        self.tray.refresh()
+
+    def check_updates_now(self, report) -> None:
+        """The button in Settings. report(text, is_error) shows the outcome there."""
+        def done(rel, error):
+            self._update_checked(rel, error)
+            if error:
+                report(error, True)
+            elif rel is None:
+                report(f"Eos {self.updater.current} is the latest version.", False)
+            else:
+                report(f"Eos {rel.version} is available.", False)
+                if not self._card_open() and self.overlay is None:
+                    self._offer_update()
+        if self.updater.check(done):
+            report("Checking…", False)
+
+    def _offer_update(self) -> None:
+        self.next_update_offer = time.time() + updates.CHECK_EVERY_S  # "Later" means tomorrow
+        try:
+            self.card = ask_update(self.root, self.updater.available.version,
+                                   lambda a: self.install_update() if a else None)
+        except Exception:
+            log.exception("could not offer the update")
+
+    def install_update(self) -> None:
+        """The card's Update button and the tray item."""
+        rel = self.updater.available
+        if rel is None:
+            return
+        if not updates.can_install():
+            webbrowser.open(updates.PAGE_URL)
+        elif self.updater.fetch(self._update_downloaded):
+            self._info_toast(f"Downloading Eos {rel.version}", "Eos restarts by itself in a moment.", 60)
+
+    def _update_downloaded(self, setup, error: str) -> None:
+        if not error and self.overlay is not None:
+            self.root.after(2000, self._update_downloaded, setup, error)  # let the break finish
+            return
+        if not error:
+            self.state["updating_to"] = self.updater.available.version
+            save_state(self.paths.state, self.state)
+            try:
+                updates.start_setup(setup)
+                log.info("update: %s started", setup)
+                self.quit()
+                return
+            except Exception as exc:
+                log.exception("could not start the installer")
+                self.state.pop("updating_to", None)
+                save_state(self.paths.state, self.state)
+                error = str(exc) if isinstance(exc, updates.UpdateError) else "Windows didn't let the installer start."
+        log.warning("update failed: %s", error)
+        self._info_toast("The update didn't work", f"{error} Eos keeps running as it is. You can try again from the "
+                         "tray menu.", 10)
+
+    def update_label(self) -> str:
+        rel = self.updater.available
+        return f"Update to Eos {rel.version}" if rel else ""
+
     # -------------------------------------------------------------- new apps
-    def _watch_apps(self, now: float, idle: float, locked: bool) -> None:
+    def _watch_apps(self, now: float, ok: bool) -> None:
         d = self.ctx.details
         exe = d.get("fg_process") or ""
         if not self.cfg.ask_new_apps or d.get("fg_own"):
             exe = ""
-        # Full screen counts as a game already (unless that's switched off), and a call is no time for questions.
-        ok = (self.ctx.kind != "call" and not self.ctx.exclusive_fullscreen and not d.get("fg_fullscreen")
-              and not locked and idle < 20 and self.sched.phase not in (BREAK, WARNING, PAUSED)
-              and not self._floating_busy() and (self.app_prompt is None or self.app_prompt.closed))
+        ok = ok and not self._card_open()
         if self.apps.feed(now, exe, d.get("fg_path") or "", self.cfg.game_processes + self.cfg.ignore_processes, ok):
             try:
-                self.app_prompt = AppPrompt(self.root, exe, lambda a, e=exe: self._app_answered(e, a))
+                self.card = ask_is_game(self.root, exe, lambda a, e=exe: self._app_answered(e, a))
             except Exception:
                 log.exception("could not ask about %s", exe)
 
@@ -349,8 +453,8 @@ class App:
 
     def _start_break(self) -> None:
         self._close_toast()
-        if self.app_prompt is not None:
-            self.app_prompt.close()
+        if self.card is not None:
+            self.card.close()
         self._close_countdown(fade=False)
         for o in (self.sit, self.posture):
             if o is not None:

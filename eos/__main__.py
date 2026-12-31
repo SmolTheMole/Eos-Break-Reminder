@@ -21,6 +21,8 @@ def parse_args(argv=None):
     p.add_argument("--make-shortcut", nargs="?", const="all", choices=["all", "start"], metavar="WHERE",
                    help="create an Eos shortcut with the icon in the Start menu (and on the desktop unless WHERE is 'start')")
     p.add_argument("--break-now", action="store_true", help="show a break right after starting")
+    p.add_argument("--pretend-version", default=__version__, metavar="X.Y",
+                   help="look for updates as if this were version X.Y (to test updating)")
     p.add_argument("--relaunched", type=int, default=0, help=argparse.SUPPRESS)
     return p.parse_args(argv)
 
@@ -111,7 +113,8 @@ def main(argv=None) -> int:
 
     try:
         from .app import App
-        App(cfg, paths, test_mode=args.test, relaunch_cmd=relaunch).run(break_now=args.break_now)
+        App(cfg, paths, test_mode=args.test, relaunch_cmd=relaunch,
+            version=args.pretend_version).run(break_now=args.break_now)
     except ImportError as exc:
         log.exception("missing package")
         winapi.message_box(f"A required package is missing: {exc}\n\n"

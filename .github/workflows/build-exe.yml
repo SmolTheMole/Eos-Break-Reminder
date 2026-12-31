@@ -1,6 +1,6 @@
 name: Build Windows exe
 
-# Runs when you publish a release (and attaches the exe to it), or by hand from the Actions tab.
+# Runs when you publish a release (and attaches Eos-Setup.exe to it), or by hand from the Actions tab.
 on:
   release:
     types: [published]
@@ -19,6 +19,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Eos compares its own version with the release's tag. If they differ, it would offer the same update forever.
+      - name: Check that the tag matches the version in eos/__init__.py
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: python -c "import os, eos; from eos.updates import parse_version as v; t = os.environ['TAG']; assert v(t) and v(t) == v(eos.__version__), f'tag {t} but eos/__init__.py says {eos.__version__}'"
+
       - name: Install dependencies
         run: python -m pip install -r requirements.txt pyinstaller
 
@@ -31,19 +38,29 @@ jobs:
           --add-data "eos/assets;eos/assets"
           run_eos.pyw
 
-      - name: Zip
+      - name: Build the installer
         shell: pwsh
-        run: Compress-Archive -Path dist/Eos -DestinationPath Eos-windows.zip
+        run: |
+          function Find-Iscc {
+            Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) { choco install innosetup --yes --no-progress; $iscc = Find-Iscc }
+          if (-not $iscc) { throw "Inno Setup not found" }
+          $version = python -c "import eos; print(eos.__version__)"
+          & $iscc "/DAppVersion=$version" installer/eos.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - name: Keep the zip as a build artifact
+      - name: Keep the installer as a build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Eos-windows
-          path: Eos-windows.zip
+          name: Eos-Setup
+          path: dist/Eos-Setup.exe
 
       - name: Attach to the release
         if: github.event_name == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" Eos-windows.zip --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/Eos-Setup.exe --clobber
