@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"   # leaves o
 PAGE_URL = f"https://github.com/{REPO}/releases/latest"
 FILE_URL = f"https://github.com/{REPO}/releases/download/"
 SETUP = "Eos-Setup.exe"
+TEMP_PREFIX = "Eos-update-"
 MAX_BYTES = 300 * 1024 * 1024
 FIRST_CHECK_S = 60          # after starting
 CHECK_EVERY_S = 24 * 3600
@@ -105,6 +107,12 @@ def download(rel: Release, folder: Path) -> Path:
         path.unlink(missing_ok=True)
         raise UpdateError("The download was incomplete or damaged.")
     return path
+
+
+def clean_up() -> None:
+    """Removes setup files left behind by earlier updates."""
+    for d in Path(tempfile.gettempdir()).glob(TEMP_PREFIX + "*"):
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def setup_command(setup: Path, running: str) -> List[str]:
@@ -183,4 +191,4 @@ class Updater:
         rel = self.available
         if rel is None:
             return False
-        return self._run(lambda: download(rel, Path(tempfile.mkdtemp(prefix="Eos-update-"))), done)
+        return self._run(lambda: download(rel, Path(tempfile.mkdtemp(prefix=TEMP_PREFIX))), done)

@@ -611,6 +611,18 @@ class TestUpdates(unittest.TestCase):
             self.assertEqual(seen.pop(), expected)
             self.assertFalse(up.busy)
 
+    def test_clean_up(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from eos import updates
+        with tempfile.TemporaryDirectory() as d, mock.patch("tempfile.gettempdir", return_value=d):
+            for name in ("Eos-update-abc", "something-else"):
+                (Path(d) / name).mkdir()
+                (Path(d) / name / "file").write_text("x")
+            updates.clean_up()
+            self.assertEqual([p.name for p in Path(d).iterdir()], ["something-else"])
+
     def test_setup_environment(self):
         from eos.updates import clean_env, setup_command
         env = clean_env({"PATH": "x", "_PYI_ARCHIVE_FILE": "a", "_MEIPASS2": "b"})

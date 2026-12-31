@@ -95,6 +95,7 @@ class App:
                  fmt_short(self.cfg.break_seconds), fmt_duration(self.cfg.idle_threshold_minutes * 60),
                  " [TEST MODE]" if self.test_mode else "")
         self.root.after(800, self._hello)
+        self.root.after(30_000, updates.clean_up)  # by then the setup that started us has closed
         try:
             self.root.mainloop()
         finally:
